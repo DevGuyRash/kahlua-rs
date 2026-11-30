@@ -44,7 +44,10 @@ fn corpus() -> Vec<PathBuf> {
     files.push(root.join("crates/kahlua/src/stdlib.lua"));
     files.push(root.join("crates/kahlua/src/serialize.lua"));
     files.extend(lua_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snippets")));
-    files.retain(|p| p.file_name().is_some_and(|n| n != "divergent.lua"));
+    files.retain(|p| {
+        !p.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("divergent"))
+    });
     files
 }
 
@@ -156,6 +159,69 @@ fn every_corpus_chunk_compiles_to_the_bytecode_luac_emits() {
         let chunk_name = format!("@{}", path.display());
         let ours = compile(&source, &chunk_name).unwrap_or_else(|e| panic!("cannot compile {}: {e}", path.display()));
         compare(&luac_proto(path), &ours, &chunk_name, true);
+    }
+}
+
+/// Chunks that reach the limits of the instruction encoding, generated rather than kept as files because of
+/// their size.
+#[test]
+fn generated_chunks_that_reach_the_encoding_limits() {
+    let mut cases: Vec<(&str, String)> = Vec::new();
+
+    // SETLIST holds the number of the block of fifty in C, and more than MAXARG_C of them means C is zero and
+    // the real count follows as the next word. 511 * 50 fields still fit; 25600 do not.
+    cases.push((
+        "setlist_extended",
+        format!("local t = {{{}}} return t", "1,".repeat(25_600)),
+    ));
+
+    // More than MAXINDEXRK constants: exp2RK can no longer address them, so they go through a register.
+    let fields: String = (1..=200).map(|i| format!("k{i} = {i},")).collect();
+    cases.push(("many_constants", format!("local t = {{{fields}}} return t")));
+
+    // A break out of a block that something closes over emits an OP_CLOSE before the jump.
+    cases.push((
+        "break_upvalue",
+        "local fns = {}\n\
+         for i = 1, 10 do\n\
+           local x = i\n\
+           fns[i] = function() return x end\n\
+           if i == 5 then break end\n\
+         end\n\
+         local n = 0\n\
+         while n < 10 do\n\
+           local y = n\n\
+           fns[n] = function() y = y + 1 return y end\n\
+           n = n + 1\n\
+           if n == 5 then break end\n\
+         end\n\
+         return fns\n"
+            .to_string(),
+    ));
+
+    // A long chain of jump lists, and a long chain of upvalues through nested functions.
+    let chain: String = (1..=200).map(|i| format!("elseif x == {i} then y = {i}\n")).collect();
+    cases.push(("long_chain", format!("local x, y = 1, 0\nif x == 0 then y = 0\n{chain}end\nreturn y")));
+    let mut deep = String::from("local a = 1\n");
+    for i in 0..60 {
+        deep.push_str(&format!("local function f{i}()\n"));
+    }
+    deep.push_str("return a\n");
+    for i in (0..60).rev() {
+        deep.push_str("end\n");
+        if i > 0 {
+            deep.push_str(&format!("return f{i}\n"));
+        }
+    }
+    deep.push_str("return f0\n");
+    cases.push(("deep_upvalues", deep));
+
+    for (name, source) in cases {
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.lua"));
+        std::fs::write(&path, &source).expect("write the chunk");
+        let chunk_name = format!("@{}", path.display());
+        let ours = compile(&source, &chunk_name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        compare(&luac_proto(&path), &ours, name, true);
     }
 }
 

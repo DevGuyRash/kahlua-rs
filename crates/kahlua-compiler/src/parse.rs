@@ -668,7 +668,7 @@ impl Parser {
     fn fixjump(&mut self, pc: i32, dest: i32) -> R<()> {
         let offset = dest - (pc + 1);
         debug_assert!(dest != NO_JUMP);
-        if offset.abs() > MAXARG_SBX {
+        if offset.unsigned_abs() > MAXARG_SBX as u32 {
             return Err(self.lx.syntaxerror("control structure too long"));
         }
         setarg_sbx(&mut self.fs_mut().code[pc as usize], offset);

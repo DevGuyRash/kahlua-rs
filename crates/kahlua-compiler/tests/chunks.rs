@@ -60,7 +60,16 @@ fn every_chunk_survives_a_dump_and_a_load() {
 #[test]
 fn a_chunk_luac_wrote_loads_and_dumps_to_a_chunk_that_loads_the_same() {
     let luac = std::env::var("LUAC").unwrap_or_else(|_| "luac5.1".to_string());
-    for path in corpus() {
+    // The divergent snippets hold literals Lua 5.1 does not accept, such as Java's `1d`, so luac has no chunk of
+    // them to compare; `tests/luac.rs` says what else is in them.
+    let corpus = corpus()
+        .into_iter()
+        .filter(|p| {
+            !p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("divergent"))
+        })
+        .collect::<Vec<_>>();
+    for path in corpus {
         let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("chunks.luac");
         let status = Command::new(&luac)
             .arg("-o")
