@@ -22,8 +22,11 @@ if [ -z "${KAHLUA_CLASSES:-}" ]; then
   : "${KAHLUA_SRC:?set KAHLUA_CLASSES or KAHLUA_SRC}"
   KAHLUA_CLASSES=$work/kahlua
   mkdir -p "$KAHLUA_CLASSES"
-  find "$KAHLUA_SRC/core/src" "$KAHLUA_SRC/j2se/src" -name '*.java' > "$work.sources"
-  $javac --release 21 -nowarn -proc:none -d "$KAHLUA_CLASSES" @"$work.sources"
+  # Only the compiler and the prototype are needed, and taking only those avoids CoroutineLib, which calls a
+  # method named `yield` and so no longer compiles at a release where `yield` is a restricted identifier.
+  $javac --release 21 -nowarn -proc:none -implicit:none -sourcepath "$KAHLUA_SRC/core/src" \
+    -d "$KAHLUA_CLASSES" "$KAHLUA_SRC"/core/src/org/luaj/kahluafork/compiler/*.java \
+    "$KAHLUA_SRC/core/src/se/krka/kahlua/vm/Prototype.java"
 fi
 
 mkdir -p "$work/oracle"
@@ -37,4 +40,4 @@ args+=("lib-stdlib=$root/crates/kahlua/src/stdlib.lua")
 args+=("lib-serialize=$root/crates/kahlua/src/serialize.lua")
 
 $java -cp "$work/oracle:$KAHLUA_CLASSES" CompilerOracle "$here" "${args[@]}"
-rm -rf "$work" "$work.sources"
+rm -rf "$work"
