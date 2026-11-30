@@ -261,4 +261,26 @@ mod tests {
         assert_eq!(d("0X10"), None);
         assert_eq!(d("0X1p"), None);
     }
+
+    /// The literals `read_numeral` can actually hand to Java's parser, worked out by hand. Of a hexadecimal
+    /// float it can only ever deliver `0X<hex digits>p<digits>`: the first loop takes digits and points, so a
+    /// point after the `X` ends the token, and only an `Ee` exponent may carry a sign.
+    #[test]
+    fn the_literals_the_lexer_can_reach() {
+        assert_eq!(d("0X1p4"), Some(16.0)); // 1 * 2^4
+        assert_eq!(d("0X10p0"), Some(16.0)); // 0x10
+        assert_eq!(d("0XFFp8"), Some(65280.0)); // 255 * 256
+        assert_eq!(d("0X1p1024"), Some(f64::INFINITY)); // one past the largest exponent
+        assert_eq!(d("0X1fffffffffffffp0"), Some(9007199254740991.0)); // 2^53 - 1, exactly held
+        assert_eq!(d("1e3d"), Some(1000.0));
+        assert_eq!(d("1.5F"), Some(1.5));
+        assert_eq!(d("5e-324"), Some(f64::from_bits(1))); // the smallest subnormal
+        assert_eq!(d("2.2250738585072014e-308"), Some(f64::MIN_POSITIVE)); // the smallest normal
+        assert_eq!(d("1e308"), Some(1e308));
+        assert_eq!(d("0x7fffffffffffffff"), Some(9223372036854775808.0)); // the long rounds on its way
+        assert_eq!(d("0x10"), Some(16.0));
+        // A point or a signed binary exponent cuts the token, so these never reach the parser whole.
+        assert_eq!(d("0X1"), None);
+        assert_eq!(d("0X1p"), None);
+    }
 }
