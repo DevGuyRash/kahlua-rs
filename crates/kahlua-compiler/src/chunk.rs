@@ -30,8 +30,20 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    /// `DataInputStream.read`, which gives -1 at the end of the stream; a prototype that needs a byte there is a
-    /// malformed chunk, so this fails instead.
+    /// `DataInputStream.read`, which gives -1 at the end of the stream rather than failing. The header checks
+    /// read this way, so a short or wrong file is named by the check it fails, as it is in Kahlua.
+    fn u8_or_eof(&mut self) -> i32 {
+        match self.bytes.get(self.pos) {
+            Some(&b) => {
+                self.pos += 1;
+                i32::from(b)
+            }
+            None => -1,
+        }
+    }
+
+    /// A byte a prototype needs. Kahlua reads these with `read` too and carries the -1 into the prototype; this
+    /// refuses the chunk instead.
     fn u8(&mut self) -> Result<u8, CompileError> {
         match self.bytes.get(self.pos) {
             Some(&b) => {
@@ -272,20 +284,20 @@ pub fn load_binary(bytes: &[u8], chunk_name: &str) -> Result<Proto, CompileError
     };
 
     // Read lua header
-    load_assert(r.u8()? == 27, "Signature 1")?;
-    load_assert(r.u8()? == b'L', "Signature 2")?;
-    load_assert(r.u8()? == b'u', "Signature 3")?;
-    load_assert(r.u8()? == b'a', "Signature 4")?;
-    load_assert(r.u8()? == 0x51, "Version")?;
-    load_assert(r.u8()? == 0, "Format")?;
-    r.little_endian = r.u8()? == 1;
-    load_assert(r.u8()? == 4, "Size int")?;
-    let size_t = r.u8()?;
+    load_assert(r.u8_or_eof() == 27, "Signature 1")?;
+    load_assert(r.u8_or_eof() == i32::from(b'L'), "Signature 2")?;
+    load_assert(r.u8_or_eof() == i32::from(b'u'), "Signature 3")?;
+    load_assert(r.u8_or_eof() == i32::from(b'a'), "Signature 4")?;
+    load_assert(r.u8_or_eof() == 0x51, "Version")?;
+    load_assert(r.u8_or_eof() == 0, "Format")?;
+    r.little_endian = r.u8_or_eof() == 1;
+    load_assert(r.u8_or_eof() == 4, "Size int")?;
+    let size_t = r.u8_or_eof();
     load_assert(size_t == 4 || size_t == 8, "Size t")?;
-    r.size_t = usize::from(size_t);
-    load_assert(r.u8()? == 4, "Size instr")?;
-    load_assert(r.u8()? == 8, "Size number")?;
-    load_assert(r.u8()? == 0, "Integral")?;
+    r.size_t = size_t as usize;
+    load_assert(r.u8_or_eof() == 4, "Size instr")?;
+    load_assert(r.u8_or_eof() == 8, "Size number")?;
+    load_assert(r.u8_or_eof() == 0, "Integral")?;
 
     read_proto(&mut r, &Arc::from(chunk_name))
 }
