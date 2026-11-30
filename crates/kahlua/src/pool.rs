@@ -216,6 +216,24 @@ mod tests {
         }
     }
 
+    /// The count is the instructions the interpreter fetched, worked out by hand from Lua 5.1's own
+    /// code for these chunks: `return 1` is LOADK then RETURN, and one turn of a numeric for loop
+    /// over a local is the body's ADD and then FORLOOP, so a hundred more turns is two hundred more
+    /// instructions whatever the prologue costs.
+    #[test]
+    fn the_instruction_count_is_what_the_interpreter_fetched() {
+        let count = |source: &str| {
+            let results = run(1, nothing, &script(source), &[]);
+            assert!(results[0].error.is_none(), "{source}: {:?}", results[0].error);
+            results[0].instructions
+        };
+        assert_eq!(count("return 1"), 2);
+        let loop_ = |turns: u32| count(&format!("local n = 0 for i = 1, {turns} do n = n + i end"));
+        assert_eq!(loop_(200) - loop_(100), 200);
+        // Nothing to run is nothing counted; a native is not an instruction of its own.
+        assert_eq!(count(""), 1, "an empty chunk is one RETURN");
+    }
+
     #[test]
     fn one_worker_claims_a_name_and_the_rest_see_it_taken() {
         let results = run(8, nothing, &script("if claim('once') then print('mine') end"), &[]);
