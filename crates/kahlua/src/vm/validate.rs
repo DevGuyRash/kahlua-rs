@@ -19,6 +19,9 @@ impl Vm {
     }
 
     pub(crate) fn load_proto(&mut self, proto: &Proto, chunk_name: &str, env: TableRef) -> Result<FnRef, Error> {
+        // Every function of a chunk carries the same `Prototype.name` in Kahlua, so a stack trace
+        // never mixes two names within one chunk.
+        let name: Option<std::sync::Arc<str>> = (!chunk_name.is_empty()).then(|| chunk_name.into());
         let mut seen = std::collections::HashMap::new();
         let mut pending = vec![(proto, 0)];
         let root = loop {
@@ -46,11 +49,7 @@ impl Vm {
                 })
                 .collect::<Result<Box<[_]>, Error>>()?;
             let loaded = LoadedProto {
-                source: if root && !chunk_name.is_empty() {
-                    chunk_name.into()
-                } else {
-                    current.source.clone()
-                },
+                source: name.clone().unwrap_or_else(|| current.source.clone()),
                 code: current.code.clone().into_boxed_slice(),
                 constants,
                 children: current
