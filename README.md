@@ -41,6 +41,16 @@ kahlua -e 'print(6 * 7)'
 
 Kahlua2's own test suite runs against the port (`crates/kahlua/tests/upstream.rs`). The compiler's output is compared instruction by instruction with `luac5.1` and with listings from Kahlua2's own compiler. Numeric functions are compared bit for bit with the JDK. Parity probes in `tests/parity` are compared line by line with what upstream Kahlua2 and the game's Kahlua print when run on the JVM (`tools/reference`).
 
+On a real workload, a 54-scenario hermetic simulation written for Project Zomboid (ten seeded rounds each, every round fingerprinted), kahlua-rs with the game's profile gives the same fingerprint as the game's own Kahlua in 53 scenarios and the same outcome in all 54:
+
+| Runtime | Fingerprints matching the game's Kahlua | One worker | Two workers |
+|---|---|---|---|
+| The game's Kahlua on HotSpot | 54 of 54 | 2438 s | 1398 s |
+| kahlua-rs | 53 of 54 | about 1700 s | 891 s |
+| LuaJIT 2.1 | 16 of 54 | 214 s | |
+
+The one difference is a scenario that leans on `sin`, `cos`, `exp` and `^`, where HotSpot's intrinsics and `StrictMath` can disagree in the last bit. LuaJIT orders a sort's equal elements differently and computes its math differently, so most of its fingerprints differ and three scenarios end differently. LuaJIT is still several times faster; closing that gap is the work in progress.
+
 The port departs from Kahlua2 on purpose in a few places, each documented where it happens:
 
 - **Table order:** tables iterate in insertion order. Upstream's order is unspecified, and the game's Kahlua iterates in insertion order too.

@@ -52,6 +52,8 @@ Iteration order is insertion order. Upstream Kahlua's `ConcurrentHashMap` order 
 
 `#t` is `KahluaUtil.len`: a binary search for a border over `0..=2*size`, then a linear walk forward. That is what decides `#t` for tables with holes, and `table.insert` / `table.remove` / `ipairs` follow from it.
 
+`table.newarray` makes Kahlua's `KahluaArray`, an array mode of `Table`: its length is the highest index ever assigned rather than a border, nil holes below it stay, a key that is not a positive whole number is refused with Kahlua's message, iteration walks `1..len` skipping holes, and it prints as Java's `Object.toString` (`se.krka.kahlua.vm.KahluaArray@<hash>`).
+
 Kahlua has no `next`. `pairs(t)` is `table.pairs`, which returns an iterator function (`KahluaTableIterator`) over the table's entries; kahlua-rs implements it as a native closure holding the table and a cursor (entry position plus the table's `version`; on a version change the cursor is found again by its key).
 
 ## Heap and garbage collector
@@ -80,6 +82,10 @@ Errors: a runtime error carries a `Value` (usually a string `chunk:line: message
 
 Coroutines: `coroutine.create`, `resume`, `yield`, `status`, `running`, and `wrap` (from `stdlib.lua`), with Kahlua's semantics. A coroutine cannot yield across `pcall` (it fails with Kahlua's "Can not yield" error, as `testsuite/lua/coroutine.lua` checks), nor across a native function that called back into Lua.
 
+The call limits are per state (`Lua::set_call_limits(frames, stack)`), defaulting to upstream's 100 frames and 1000 stack values; Project Zomboid's Kahlua allows 1000 and 3000.
+
+Where one Kahlua behaves differently from another, the difference is a field of `Dialect`, set per state with `Lua::set_dialect` and defaulting to upstream Kahlua2. Each field is named for the behaviour, not for a game: `negation_of_zero_is_positive` (`-0` is `0`, so `1 / -0` is `inf` and `0` and `-0` are one key), `nil_key_ignored` (a write with a nil key is dropped and `rawset` answers the table), `tolerant_date_format` (`os.date("!")` is the empty string), and `coroutine_error_halts` (an error leaving a coroutine resumed inside `pcall` stops the program with `ErrorKind::Halted`, which no `pcall` catches, as Project Zomboid's Kahlua stops on its own assertion). `kahlua_pz::profile` sets the ones the game's Kahlua shows.
+
 ## Native functions
 
 ```rust
@@ -88,11 +94,11 @@ pub type NativeFn = fn(&mut Ctx<'_>) -> Result<Ret, Error>;
 
 A native function reads its arguments with `ctx.arg(n)` (1-based, `Nil` when absent), `ctx.nargs()`, and typed helpers that produce Kahlua's argument errors (`ctx.check_str(n, "sub")`, `ctx.check_number(n, "sub")`, `ctx.opt_number(n)`). It returns values with `ctx.push(v)` and then `Ok(Ret::Values(count))`, or asks the interpreter to yield with `Ok(Ret::Yield(count))`. A native closure has upvalues (`ctx.upvalue(i)`, `ctx.set_upvalue(i, v)`) for state such as the `pairs` cursor or a `Random` object. Host state that is not a Lua value goes in userdata (`Box<dyn Any + Send>`).
 
-`Ctx` also offers: `heap()` for allocating strings and tables, `call(f, args)` to call any callable value with metamethods, `index` / `set_index` with metamethods, `tostring` with `__tostring`, `error_str`, and `globals()`.
+`Ctx` also offers: `heap()` for allocating strings and tables, `call(f, args)` to call any callable value with metamethods, `index` / `set_index` with metamethods, `tostring` with `__tostring`, `error_str`, `globals()`, `set_top` / `set_slot` for building a result over the arguments, and `poll_interrupt()`, which a native that loops over input of any size calls so the host's interrupt stops it too.
 
 ## The state
 
-`Lua` is the embedding API: `Lua::new()` (upstream Kahlua's environment), `load(source, chunk_name)`, `load_binary`, `call`, `globals`, `register(name, NativeFn)`, `pin` / `unpin` for values the host keeps, `set_memory_limit`, `set_instruction_limit` / an interrupt flag (`Arc<AtomicBool>`) checked at backward jumps and calls, `gc_collect`, `gc_stress`. `Lua` is `Send`, so a worker thread can own one.
+`Lua` is the embedding API: `Lua::new()` (upstream Kahlua's environment), `load(source, chunk_name)`, `load_binary`, `call`, `globals`, `register(name, NativeFn)`, `pin` / `unpin` for values the host keeps, `set_memory_limit`, `set_instruction_limit` / an interrupt flag (`Arc<AtomicBool>`) checked at backward jumps, at calls and in long native loops, `set_call_limits`, `set_dialect`, `gc_collect`, `gc_stress`. `Lua` is `Send`, so a worker thread can own one.
 
 The upstream environment is set up as `J2SEPlatform.setupEnvironment` does: `_G`, `_VERSION`, `MathLib`, `BaseLib`, `RandomLib`, `StringLib`, `CoroutineLib`, `OsLib`, `TableLib`, the compiler's `loadstring`, then `stdlib.lua` (which defines `assert`, `ipairs`, `pairs`, `table.sort`, `string.len`, `string.rep`, `string.gmatch`, `math.max`, `math.min`, `math.random`, `coroutine.wrap`), then `serialize.lua`. `OsLib`'s `time` and `date` read a clock the host may replace (`Lua::set_clock`). Kahlua2 has no `os.clock`; a host that wants one registers it over the same clock.
 
@@ -101,7 +107,7 @@ The upstream environment is set up as `J2SEPlatform.setupEnvironment` does: `_G`
 - `kahlua-java`: expected values are Java's own outputs.
 - `kahlua-compiler`: compiled `Proto`s for small chunks against hand-checked instruction listings, plus syntax error messages.
 - `kahlua`: unit tests per module, and the upstream Kahlua2 test suite (`tests/upstream/*.lua`, MIT) run through `testhelper.lua` as upstream's `Test.java` runs it, every file passing, with `gc_stress` on and off.
-- Differential: `kahlua-cli parity` runs a probe suite and the hermetic arena in the game's Kahlua (through the game's JVM, only with enough free memory) and in kahlua-rs, and compares outputs and per-round fingerprints.
+- Differential: the probes in `tests/parity/*.lua` are run once in upstream Kahlua2 and once in the game's Kahlua on the JVM (`tools/reference/regenerate-parity-expected.sh` and `ReferenceRunner.java`), and their outputs are committed under `tests/parity/expected/`. `crates/kahlua/tests/parity.rs` (upstream profile) and `crates/kahlua-pz/tests/parity.rs` (game profile) compare kahlua-rs with them line by line; every line that may differ is listed with its cause in a `KNOWN` table, and the game suite reports NOT RUN where no install is found.
 
 ## Embedding API for labs
 
@@ -109,15 +115,14 @@ Agreed with a downstream lab that runs kahlua-rs for Project Zomboid mods. None 
 
 - Output: `Lua::set_output(Box<dyn FnMut(&str) + Send>)` receives `print` and Kahlua's own error output. The runtime never parses what scripts print.
 - Stopping: `interrupt_handle() -> Arc<AtomicBool>`, `set_instruction_limit(Option<u64>)`, `memory_used()`, `set_memory_limit(Option<usize>)`, and call depth limits that raise Lua errors.
-- Failures: `Error { kind, chunk, line, message, traceback }`, with message and traceback in Kahlua's wording. `pool::run` turns a panic in a worker into that worker's error.
+- Failures: `Error { kind, chunk, line, message, traceback, value }`, with message and traceback in Kahlua's wording. `pool::run` turns a panic in a worker into that worker's error.
 - Static checks: `kahlua_compiler::check_syntax(source, name)`, and `kahlua_compiler::globals(&Proto)`, which lists the globals a chunk reads and writes.
 - Environment: `set_global`, `remove_global`, `create_table`, `create_function`, `create_closure` (with upvalues), `register_class(name, methods)` (class metatables keyed by class name, as Kahlua's `__classmetatables`), and `create_userdata(class, Box<dyn Any + Send>)`.
-- `require`: `Require::new(roots)` searches the roots in order. `kahlua-pz` adds the game's own name rules and its `media/lua` folders.
+- `require`: `kahlua::runner::Require::new(roots)` searches the roots in order, resolving a name with `kahlua::runner::module_path`. `kahlua_pz::Require` uses the same rule over the game's own `media/lua` folders.
 - Determinism: `Clock::Real | Clock::Fixed { start, step }` serves `clock`, `os.clock` and `getTimestampMs`. `kahlua-pz` provides a seeded `ZombRand`.
-- Workers: `pool::run(n, setup, script, args) -> Vec<WorkerResult { lines, error }>`, with N threads that share only `claim(name)`.
-- Profiles: `Profile::Kahlua2` (upstream) and `kahlua_pz::profile(game_dir)`, which names the Build 42 version it was checked against.
+- Workers: `pool::run(n, setup, script, args) -> Vec<WorkerResult { lines, error, wall_time, instructions }>` and `pool::run_streaming` (which also builds each worker's state and passes lines to a hook as they come), with N threads that share only `claim(name)`.
+- Profiles: `Lua::new()` (upstream Kahlua2) and `kahlua_pz::profile(game_dir)`, which builds the game's environment and names the install it was checked against; the CLI's `--profile kahlua2|pz` chooses between them.
 - The game's Kahlua as judge: `kahlua_pz::reference::command(...) -> std::process::Command` runs `tools/reference/ReferenceRunner.java` in the game's own JVM. The caller runs that command under its own machine guard.
 - Minimum Rust version: 1.85, checked with that toolchain.
-- `WorkerResult` also carries each worker's wall time and instruction count.
 - The `kahlua` binary's exit codes: 0 passed, 1 a script error, 2 a limit hit (instructions, memory or interrupt), 3 a panic.
 - Parity and bake-off checks each report `PASSED`, `FAILED`, `NOT RUN` or `STOPPED`. A run the machine guard stopped is `STOPPED`, never a mismatch.

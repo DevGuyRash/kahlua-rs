@@ -5,7 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 # The workspace still says 1.100; this crate needs no more than edition 2024 asks for.
-rust-version = "1.85"
+rust-version.workspace = true
+repository.workspace = true
 
 [dependencies]
 # Number literals go through Java's own `Double.parseDouble` and `Long.parseLong`.
