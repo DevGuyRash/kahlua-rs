@@ -23,8 +23,7 @@ fn printed(lua: &mut Lua, source: &str) -> Vec<String> {
     }));
     let chunk = lua.load(source, "probe.lua").expect("the chunk compiles");
     lua.call(chunk, &[]).expect("the chunk runs");
-    let taken = lines.lock().expect("not poisoned").clone();
-    taken
+    lines.lock().expect("not poisoned").clone()
 }
 
 #[test]
