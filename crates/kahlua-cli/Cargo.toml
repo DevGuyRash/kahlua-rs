@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 kahlua = { path = "../kahlua" }
+kahlua-compiler = { path = "../kahlua-compiler" }
 kahlua-pz = { path = "../kahlua-pz" }
 
 [lints]
