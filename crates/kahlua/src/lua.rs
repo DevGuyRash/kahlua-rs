@@ -58,6 +58,10 @@ impl Lua {
             .expect("new heap has no memory limit");
         lua.set_global("_VERSION", Value::Str(version))
             .expect("new heap has no memory limit");
+        // J2SEPlatform.setupEnvironment registers them in this order. UserdataArray comes between
+        // RandomLib and StringLib there, and is left out here: it is a class from Kahlua2's own test tree
+        // (se.krka.kahlua.test.UserdataArray), not part of the language.
+        crate::stdlib::math::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::base::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::string::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::coroutine::register(&mut lua).expect("new heap has no memory limit");
