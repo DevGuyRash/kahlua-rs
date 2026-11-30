@@ -166,8 +166,11 @@ fn string_byte(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         return Ok(Ret::Values(0));
     }
     let from = i as usize - 1;
-    for unit in &s[from..from + count as usize] {
-        ctx.push(Value::Number(f64::from(*unit)))?;
+    // As in Kahlua, the results take the arguments' own slots (`setTop(nReturns)`), so a long
+    // `string.byte` reaches the same length against the same stack limit.
+    ctx.set_top(count as usize)?;
+    for (slot, unit) in s[from..from + count as usize].iter().enumerate() {
+        ctx.set_slot(slot, Value::Number(f64::from(*unit)))?;
     }
     Ok(Ret::Values(count as usize))
 }

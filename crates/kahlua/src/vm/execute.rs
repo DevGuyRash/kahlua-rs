@@ -153,8 +153,13 @@ impl Vm {
         mut to: ReturnTo,
     ) -> Result<(), Error> {
         let nargs = args.len() + usize::from(receiver.is_some());
-        let replacing = matches!(to, ReturnTo::Tail) && !function.is_native();
-        let previous = replacing.then(|| self.frame());
+        // A tail call hands the callee the caller's own area, whether the callee is Lua or native:
+        // `OP_TAILCALL` moves the function and its arguments down to `returnBase` and sets the top
+        // from there (KahluaThread.java:666–668). A Lua callee then goes on in the caller's frame; a
+        // native one gets a frame of its own, which `callJava` pushes and the tail call pops after.
+        let tail = matches!(to, ReturnTo::Tail);
+        let replacing = tail && !function.is_native();
+        let previous = tail.then(|| self.frame());
         let reuse = match to {
             ReturnTo::Registers { dest, .. } => Some(dest),
             ReturnTo::GenericFor { base, .. } => Some(base + 3),
@@ -169,20 +174,35 @@ impl Vm {
         } else {
             self.active().stack.len()
         };
-        let (kind, params, registers, extras) = if function.is_native() {
-            (FrameKind::Native, nargs, nargs, 0)
+        let (kind, params, registers, extras, below) = if function.is_native() {
+            (FrameKind::Native, nargs, nargs, 0, 0)
         } else {
             let proto = self.heap.protos.get(self.heap.closure(function).proto.into());
-            let extras = if proto.vararg {
-                nargs.saturating_sub(proto.params)
+            let (extras, below) = if proto.vararg {
+                // Kahlua leaves every argument below `localBase` and copies the parameters up
+                // (`LuaCallFrame.init`), so those copies are slots this port's stack does not hold.
+                let extras = nargs.saturating_sub(proto.params);
+                (extras, nargs - extras)
             } else {
-                0
+                (0, 0)
             };
-            (FrameKind::Lua, proto.params, proto.registers, extras)
+            (FrameKind::Lua, proto.params, proto.registers, extras, below)
         };
+        // Where Kahlua's stack holds this frame's arguments: one slot per frame above this port's,
+        // for the function value `returnBase` keeps. `pcall` is the one caller that spends no slot
+        // on it, since the function it calls is already its own first argument
+        // (`KahluaThread.pcall`: `oldBase = getTop() - nArguments - 1`).
+        let caller = self.active().frames.last().copied();
+        let caller_slack = caller.map_or(0, |frame| frame.slack);
+        let shift = match to {
+            ReturnTo::Tail => previous.map_or(1, |previous| previous.shift),
+            ReturnTo::Protected => (caller_slack + 1 + caller.map_or(0, |frame| frame.base)).saturating_sub(start),
+            _ => caller_slack + 1,
+        };
+        let slack = shift + below;
         let base = start + extras;
         let end = base + registers;
-        if end > self.max_stack || (!replacing && self.active().frames.len() >= self.max_frames) {
+        if end + slack > self.max_stack || (!replacing && self.active().frames.len() >= self.max_frames) {
             return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
         }
 
@@ -190,10 +210,12 @@ impl Vm {
         let growth = end.saturating_sub(old_len);
         self.heap
             .charge(growth * size_of::<Value>() + if replacing { 0 } else { size_of::<Frame>() })?;
-        if matches!(to, ReturnTo::Tail) {
+        if tail {
             self.close_upvalues(self.frame().base);
         }
-        if let Some(previous) = previous {
+        // Only a Lua callee takes over the frame, and with it where the caller was returning to; a
+        // native keeps `Tail`, so its return pops the caller's frame as well.
+        if let Some(previous) = previous.filter(|_| replacing) {
             to = previous.return_to;
         }
         let co = self.active_mut();
@@ -244,6 +266,8 @@ impl Vm {
             kind,
             can_yield,
             return_to: to,
+            slack,
+            shift,
         };
         if replacing {
             *co.frames.last_mut().unwrap() = frame;

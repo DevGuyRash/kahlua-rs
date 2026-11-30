@@ -187,10 +187,13 @@ fn unpack(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let first = bound(ctx, 2, 1)?;
     let last = bound(ctx, 3, len)?;
     let count = last.wrapping_sub(first).wrapping_add(1).max(0) as usize;
+    // Kahlua writes the results over the arguments (`setTop(nReturnValues)`), so a result costs no
+    // stack slot of its own and `unpack` reaches the same length against the same limit.
+    ctx.set_top(count)?;
     for i in 0..count {
         let key = Value::Number(f64::from(first.wrapping_add(i as i32)));
         let value = ctx.heap().rawget(table, key);
-        ctx.push(value)?;
+        ctx.set_slot(i, value)?;
     }
     Ok(Ret::Values(count))
 }

@@ -73,6 +73,26 @@ impl Ctx<'_> {
         self.vm.stack_resize(self.frame.top + count)
     }
 
+    /// Makes this call's own area hold `count` values, over its arguments: `LuaCallFrame.setTop`.
+    ///
+    /// Kahlua's `unpack` and `string.byte` build a result of any size this way, so the results take
+    /// the arguments' slots instead of slots above them and the stack limit falls in the same place.
+    /// The arguments are gone afterwards, so read them first, write the results with
+    /// [`Self::set_slot`], and return `Ret::Values(count)`. Not to be mixed with [`Self::push`].
+    pub fn set_top(&mut self, count: usize) -> Result<(), Error> {
+        self.vm.stack_resize(self.frame.base + count)
+    }
+
+    /// Writes slot `index` of this call's own area, counted from zero: `LuaCallFrame.set`.
+    pub fn set_slot(&mut self, index: usize, value: Value) -> Result<(), Error> {
+        let at = self.frame.base + index;
+        if at >= self.vm.active().stack.len() {
+            return Err(Error::runtime("invalid result index"));
+        }
+        self.vm.set(at, value);
+        Ok(())
+    }
+
     pub fn upvalue(&self, i: usize) -> Value {
         self.vm
             .heap

@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use kahlua::{Ctx, Error, ErrorKind, Lua, Proto, Ret, TableRef, Value, ValueType};
+use kahlua::{Ctx, Error, ErrorKind, Lua, Proto, Ret, TableRef, Value, ValueType, run_on_large_stack};
 use kahlua_compiler::{Constant, opcode::*};
 
 fn new_lua() -> Lua {
@@ -1536,4 +1536,44 @@ fn protected_call_trace_prefix_preserves_unpaired_utf16_units() {
     // BaseLib.java:282–289 and Coroutine.java:261 append the verbatim Java string before the native frame.
     let expected: Vec<_> = std::iter::once(0xd800).chain("at error\n".encode_utf16()).collect();
     assert_eq!(lua.heap().string(trace).units().collect::<Vec<_>>(), expected);
+}
+
+/// How many values `unpack` may spread: the stack limit as Kahlua counts it.
+///
+/// `tests/parity/limits.lua` searches for the largest `select("#", unpack(t))` that returns. The
+/// recordings have upstream Kahlua2 reach 976 of its 1000 registers and the Kahlua Project Zomboid
+/// ships reach 2976 of its 3000 (`tests/parity/expected/limits.kahlua2.txt`, `limits.pz.txt`), both
+/// 24 short of the limit. Those 24 are the slots `Coroutine.objectStack` holds and this port's stack
+/// does not: one per call frame, for the function value Kahlua keeps at `returnBase`.
+#[test]
+fn the_value_stack_limit_counts_the_slots_kahlua_counts() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/parity/limits.lua");
+    let probe = std::fs::read_to_string(path).expect("the limits probe");
+    for (frames, stack, reached) in [(100, 1000, "976"), (1000, 3000, "2976")] {
+        // The deepest run goes 995 Lua frames down, which a debug build cannot do on a small stack.
+        let line = run_on_large_stack(|| {
+            // `limits.lua` wants the whole upstream environment: `ipairs` comes from stdlib.lua.
+            let mut lua = Lua::new();
+            lua.gc_stress(std::env::var_os("KAHLUA_GC_STRESS").is_some());
+            lua.set_call_limits(frames, stack);
+            let lines = Arc::new(Mutex::new(Vec::new()));
+            let collected = lines.clone();
+            lua.set_output(Box::new(move |line| {
+                collected.lock().expect("a sink").push(line.to_owned());
+            }));
+            let chunk = lua.load(&probe, "limits.lua").expect("the probe compiles");
+            lua.call(chunk, &[]).expect("the probe runs");
+            drop(lua);
+            let lines = Arc::try_unwrap(lines).expect("the only sink").into_inner().unwrap();
+            lines
+                .into_iter()
+                .find(|line| line.starts_with("stack values\t"))
+                .expect("the probe reports the stack values it reached")
+        });
+        assert_eq!(
+            line,
+            format!("stack values\t{reached}"),
+            "with a {stack}-register stack"
+        );
+    }
 }
