@@ -3,6 +3,7 @@ use std::{any::Any, mem::size_of};
 use crate::{
     Error, ErrorKind, FnRef, LuaStr, StrRef, Table, TableRef, UdRef, Value,
     string::Interner,
+    table::BadSet,
     value::{CoRef, ProtoRef, UpRef},
     vm::{Coroutine, LoadedProto, LuaClosure, NativeClosure, UpValue},
 };
@@ -243,6 +244,13 @@ impl Heap {
         Ok(self.tables.insert(Table::default()).into())
     }
 
+    /// `new KahluaArray()`, the table `table.newarray` returns.
+    pub fn new_array(&mut self) -> Result<TableRef, Error> {
+        let table = Table::new_array();
+        self.charge(size_of::<Slot<Table>>() + table.allocation_size())?;
+        Ok(self.tables.insert(table).into())
+    }
+
     pub fn table(&self, reference: TableRef) -> &Table {
         self.tables.get(reference.into())
     }
@@ -252,16 +260,49 @@ impl Heap {
     }
 
     pub fn rawset(&mut self, table: TableRef, key: Value, value: Value) -> Result<(), Error> {
-        if key.is_nil() {
-            return Err(Error::runtime("table index is nil"));
-        }
         let before = self.table(table).allocation_size();
         let cost = self.table(table).insertion_cost(key, value);
         self.charge(cost)?;
-        let table = self.tables.get_mut(table.into());
-        table.rawset(key, value);
-        self.bytes -= before + cost - table.allocation_size();
-        Ok(())
+        let result = self.tables.get_mut(table.into()).rawset(key, value);
+        self.bytes -= before + cost - self.table(table).allocation_size();
+        match result {
+            Ok(()) => Ok(()),
+            // Kahlua's own tables throw a Java `NullPointerException` for a nil key; this is the
+            // port's wording, as `docs/architecture.md` says.
+            Err(BadSet::NilKey) => Err(Error::runtime("table index is nil")),
+            Err(BadSet::InvalidKey) => Err(Error::runtime(format!(
+                "Invalid table key: {}",
+                self.java_string(key, false)
+            ))),
+            Err(BadSet::IndexOutOfRange(index)) => Err(Error::runtime(format!("Index out of range: {index}"))),
+            Err(BadSet::OutOfMemory) => Err(out_of_memory()),
+        }
+    }
+
+    /// A value as Java's string concatenation renders it, which is what Kahlua's error messages and
+    /// `KahluaUtil.tostring`'s fallback quote. `lua_nil` chooses between Lua's `nil` and Java's
+    /// `null` for the absent value, which Kahlua writes both ways.
+    pub fn java_string(&self, value: Value, lua_nil: bool) -> String {
+        match value {
+            Value::Nil => if lua_nil { "nil" } else { "null" }.into(),
+            Value::Str(s) => self.string(s).to_utf8_lossy(),
+            Value::Bool(b) => b.to_string(),
+            // Java's string concatenation calls String.valueOf, which is Double.toString: "NaN",
+            // "Infinity", "3.0", "1.0E7". This is not Lua's tostring, which would give "3" and "1e+07".
+            Value::Number(n) => kahlua_java::double_to_string(n),
+            Value::Table(t) => format!("table 0x{}", t.index),
+            Value::Function(f) if f.is_native() => self.native(f).name.to_string(),
+            Value::Function(f) => {
+                let proto = self.protos.get(self.closure(f).proto.into());
+                if let Some(line) = proto.lines.first() {
+                    format!("function {}:{line}", proto.source)
+                } else {
+                    format!("function[{}]", f.index)
+                }
+            }
+            Value::Thread(t) => format!("se.krka.kahlua.vm.Coroutine@{:x}", t.index),
+            Value::Userdata(u) => format!("userdata 0x{}", u.index),
+        }
     }
 
     pub fn set_metatable(&mut self, table: TableRef, metatable: Option<TableRef>) {
