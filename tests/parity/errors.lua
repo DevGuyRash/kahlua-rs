@@ -212,6 +212,18 @@ caught("error in comparator", function()
 	end)
 end)
 
+-- What pcall itself hands back when the call failed: Lua 5.1 gives two values, and a Kahlua adds the stack
+-- trace and the Java exception. Only the count and the types are recorded: a trace is long and an exception
+-- carries an identity.
+print("pcall result count", select("#", pcall(error, "counted")))
+print("pcall result types", (function()
+	local ok, message, trace, exception = pcall(error, "counted")
+	return ok, type(message), type(trace), type(exception)
+end)())
+print("pcall result count on success", select("#", pcall(function()
+	return 1, 2
+end)))
+
 local marker = {}
 local ok, value = pcall(error, marker)
 print("error keeps the value", ok, value == marker, type(value))
