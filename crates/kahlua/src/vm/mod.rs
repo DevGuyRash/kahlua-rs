@@ -185,6 +185,8 @@ pub(crate) struct Vm {
     pub interrupt: Arc<AtomicBool>,
     pub instruction_limit: Option<u64>,
     pub(crate) remaining: u64,
+    /// Every VM instruction this state has run, across calls.
+    pub(crate) instructions: u64,
     pub(crate) native_depth: usize,
     /// The arguments of the native-to-Lua calls now in flight. `push_call` keeps only the parameters
     /// the callee declares and truncates the rest, so without this root an argument a callee does

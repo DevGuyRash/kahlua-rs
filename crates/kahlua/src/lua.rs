@@ -79,6 +79,7 @@ impl Lua {
                 interrupt: Arc::new(AtomicBool::new(false)),
                 instruction_limit: None,
                 remaining: u64::MAX,
+                instructions: 0,
                 native_depth: 0,
                 pending_args: Vec::new(),
                 bytecode_loader: None,
@@ -315,6 +316,14 @@ impl Lua {
     /// [`ErrorKind::Interrupt`] error; the host may raise it from another thread.
     pub fn interrupt_handle(&self) -> Arc<AtomicBool> {
         self.vm.interrupt.clone()
+    }
+
+    /// Every VM instruction this state has run so far, over every call into it.
+    ///
+    /// A host measures one run by the difference across it. Native functions are not instructions,
+    /// so a script that spends its time in `string.gsub` counts few of them.
+    pub fn instructions(&self) -> u64 {
+        self.vm.instructions
     }
 
     pub fn memory_used(&self) -> usize {

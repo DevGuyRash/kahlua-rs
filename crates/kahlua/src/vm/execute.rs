@@ -58,8 +58,13 @@ impl Args<'_> {
 
 impl Vm {
     pub(crate) fn call(&mut self, fun: Value, args: &[Value]) -> Result<Vec<Value>, Error> {
-        self.remaining = self.instruction_limit.unwrap_or(u64::MAX);
-        self.call_boundary(fun, args)
+        // The budget is what the interpreter loop counts down, so what it spent is the difference.
+        // Keeping the running total out of the loop costs the count nothing per instruction.
+        let budget = self.instruction_limit.unwrap_or(u64::MAX);
+        self.remaining = budget;
+        let result = self.call_boundary(fun, args);
+        self.instructions = self.instructions.saturating_add(budget - self.remaining);
+        result
     }
 
     pub(super) fn call_boundary(&mut self, fun: Value, args: &[Value]) -> Result<Vec<Value>, Error> {
