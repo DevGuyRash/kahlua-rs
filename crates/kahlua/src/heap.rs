@@ -1,0 +1,341 @@
+use std::{any::Any, mem::size_of};
+
+use crate::{
+    Error, FnRef, LuaStr, StrRef, Table, TableRef, UdRef, Value,
+    string::Interner,
+    value::{CoRef, ProtoRef, UpRef},
+    vm::{Coroutine, LoadedProto, LuaClosure, NativeClosure, UpValue},
+};
+
+pub const OUT_OF_MEMORY: &str = "not enough memory";
+
+#[derive(Clone, Copy)]
+pub(crate) struct Handle {
+    pub index: u32,
+    #[cfg(debug_assertions)]
+    pub generation: u32,
+}
+
+struct Slot<T> {
+    value: Option<T>,
+    next_free: Option<u32>,
+    marked: bool,
+    #[cfg(debug_assertions)]
+    generation: u32,
+}
+
+pub(crate) struct Arena<T> {
+    slots: Vec<Slot<T>>,
+    free: Option<u32>,
+    len: usize,
+}
+
+impl<T> Default for Arena<T> {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            free: None,
+            len: 0,
+        }
+    }
+}
+
+impl<T> Arena<T> {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn insert(&mut self, value: T) -> Handle {
+        let index = if let Some(index) = self.free {
+            let slot = &mut self.slots[index as usize];
+            self.free = slot.next_free.take();
+            slot.value = Some(value);
+            index
+        } else {
+            let index = self.slots.len() as u32;
+            assert!(index < NATIVE_BIT);
+            self.slots.push(Slot {
+                value: Some(value),
+                next_free: None,
+                marked: false,
+                #[cfg(debug_assertions)]
+                generation: 0,
+            });
+            index
+        };
+        self.len += 1;
+        self.handle(index)
+    }
+
+    fn handle(&self, index: u32) -> Handle {
+        Handle {
+            index,
+            #[cfg(debug_assertions)]
+            generation: self.slots[index as usize].generation,
+        }
+    }
+
+    fn check(&self, handle: Handle) {
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            self.slots[handle.index as usize].generation, handle.generation,
+            "stale heap reference"
+        );
+        #[cfg(not(debug_assertions))]
+        let _ = handle;
+    }
+
+    pub fn get(&self, handle: Handle) -> &T {
+        self.check(handle);
+        self.slots[handle.index as usize]
+            .value
+            .as_ref()
+            .expect("freed heap reference")
+    }
+
+    pub fn get_mut(&mut self, handle: Handle) -> &mut T {
+        self.check(handle);
+        self.slots[handle.index as usize]
+            .value
+            .as_mut()
+            .expect("freed heap reference")
+    }
+
+    pub fn live(&self) -> impl Iterator<Item = (Handle, &T)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| slot.value.as_ref().map(|value| (self.handle(index as u32), value)))
+    }
+
+    pub fn mark(&mut self, handle: Handle) -> bool {
+        self.check(handle);
+        let slot = &mut self.slots[handle.index as usize];
+        assert!(slot.value.is_some(), "freed heap reference");
+        !std::mem::replace(&mut slot.marked, true)
+    }
+
+    pub fn sweep(&mut self, payload_size: impl Fn(&T) -> usize) -> usize {
+        let mut freed = 0;
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if std::mem::take(&mut slot.marked) {
+                continue;
+            }
+            if let Some(value) = slot.value.take() {
+                freed += size_of::<Slot<T>>() + payload_size(&value);
+                slot.next_free = self.free.replace(index as u32);
+                self.len -= 1;
+                #[cfg(debug_assertions)]
+                {
+                    slot.generation = slot.generation.wrapping_add(1);
+                }
+            }
+        }
+        freed
+    }
+}
+
+const NATIVE_BIT: u32 = 1 << 31;
+
+impl FnRef {
+    pub(crate) fn is_native(self) -> bool {
+        self.index & NATIVE_BIT != 0
+    }
+
+    pub(crate) fn arena_handle(self) -> Handle {
+        Handle {
+            index: self.index & !NATIVE_BIT,
+            ..self.into()
+        }
+    }
+}
+
+pub(crate) struct Userdata {
+    pub value: Box<dyn Any + Send>,
+    pub bytes: usize,
+}
+
+#[derive(Default)]
+pub struct Heap {
+    pub(crate) strings: Arena<LuaStr>,
+    pub(crate) tables: Arena<Table>,
+    pub(crate) closures: Arena<LuaClosure>,
+    pub(crate) natives: Arena<NativeClosure>,
+    pub(crate) upvalues: Arena<UpValue>,
+    pub(crate) coroutines: Arena<Coroutine>,
+    pub(crate) userdata: Arena<Userdata>,
+    pub(crate) protos: Arena<LoadedProto>,
+    pub(crate) interner: Interner,
+    pub(crate) bytes: usize,
+    pub(crate) allocated: usize,
+    pub(crate) threshold: usize,
+    pub(crate) limit: Option<usize>,
+}
+
+macro_rules! arena_alloc {
+    ($name:ident, $arena:ident, $object:ty, $reference:ty) => {
+        pub(crate) fn $name(&mut self, object: $object, payload: usize) -> Result<$reference, Error> {
+            self.charge(size_of::<Slot<$object>>() + payload)?;
+            Ok(self.$arena.insert(object).into())
+        }
+    };
+}
+
+impl Heap {
+    pub fn memory_used(&self) -> usize {
+        self.bytes
+    }
+
+    pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), Error> {
+        let total = self
+            .bytes
+            .checked_add(bytes)
+            .ok_or_else(|| Error::runtime(OUT_OF_MEMORY))?;
+        if bytes > 0 && self.limit.is_some_and(|limit| total > limit) {
+            return Err(Error::runtime(OUT_OF_MEMORY));
+        }
+        self.bytes = total;
+        self.allocated = self.allocated.saturating_add(bytes);
+        Ok(())
+    }
+
+    pub fn intern(&mut self, text: &str) -> Result<StrRef, Error> {
+        self.intern_units(&text.encode_utf16().collect::<Vec<_>>())
+    }
+
+    pub fn intern_units(&mut self, units: &[u16]) -> Result<StrRef, Error> {
+        let hash = LuaStr::hash(units.iter().copied());
+        if let Some(reference) = self.interner.find(&self.strings, units.iter().copied(), hash) {
+            return Ok(reference);
+        }
+        self.charge(size_of::<Slot<LuaStr>>() + LuaStr::allocation_size(units))?;
+        let reference = self.strings.insert(LuaStr::new(units, hash)).into();
+        self.interner.insert(&self.strings, reference, hash);
+        Ok(reference)
+    }
+
+    pub(crate) fn find_string(&self, text: &str) -> Option<StrRef> {
+        let units = text.encode_utf16();
+        self.interner.find(&self.strings, units.clone(), LuaStr::hash(units))
+    }
+
+    pub fn string(&self, reference: StrRef) -> &LuaStr {
+        self.strings.get(reference.into())
+    }
+
+    pub fn new_table(&mut self) -> Result<TableRef, Error> {
+        self.charge(size_of::<Slot<Table>>())?;
+        Ok(self.tables.insert(Table::default()).into())
+    }
+
+    pub fn table(&self, reference: TableRef) -> &Table {
+        self.tables.get(reference.into())
+    }
+
+    pub fn rawget(&self, table: TableRef, key: Value) -> Value {
+        self.table(table).rawget(key)
+    }
+
+    pub fn rawset(&mut self, table: TableRef, key: Value, value: Value) -> Result<(), Error> {
+        if key.is_nil() {
+            return Err(Error::runtime("table index is nil"));
+        }
+        let before = self.table(table).allocation_size();
+        let cost = self.table(table).insertion_cost(key, value);
+        self.charge(cost)?;
+        let table = self.tables.get_mut(table.into());
+        table.rawset(key, value);
+        self.bytes -= before + cost - table.allocation_size();
+        Ok(())
+    }
+
+    pub fn set_metatable(&mut self, table: TableRef, metatable: Option<TableRef>) {
+        self.tables.get_mut(table.into()).metatable = metatable;
+    }
+
+    pub fn new_userdata<T: Any + Send>(&mut self, value: T) -> Result<UdRef, Error> {
+        self.new_userdata_with_size(value, 0)
+    }
+
+    /// Charge an additional allocation owned by the userdata payload.
+    pub fn new_userdata_with_size<T: Any + Send>(&mut self, value: T, bytes: usize) -> Result<UdRef, Error> {
+        let bytes = bytes
+            .checked_add(size_of::<T>())
+            .ok_or_else(|| Error::runtime(OUT_OF_MEMORY))?;
+        let total = bytes
+            .checked_add(size_of::<Slot<Userdata>>())
+            .ok_or_else(|| Error::runtime(OUT_OF_MEMORY))?;
+        self.charge(total)?;
+        Ok(self
+            .userdata
+            .insert(Userdata {
+                value: Box::new(value),
+                bytes,
+            })
+            .into())
+    }
+
+    pub fn userdata<T: Any>(&self, reference: UdRef) -> Option<&T> {
+        self.userdata.get(reference.into()).value.downcast_ref()
+    }
+
+    pub fn userdata_mut<T: Any>(&mut self, reference: UdRef) -> Option<&mut T> {
+        self.userdata.get_mut(reference.into()).value.downcast_mut()
+    }
+
+    arena_alloc!(new_proto, protos, LoadedProto, ProtoRef);
+    arena_alloc!(new_closure, closures, LuaClosure, FnRef);
+    arena_alloc!(new_coroutine, coroutines, Coroutine, CoRef);
+    arena_alloc!(new_upvalue, upvalues, UpValue, UpRef);
+
+    pub(crate) fn new_native(&mut self, native: NativeClosure) -> Result<FnRef, Error> {
+        self.charge(size_of::<Slot<NativeClosure>>() + native.allocation_size())?;
+        let mut handle = self.natives.insert(native);
+        handle.index |= NATIVE_BIT;
+        Ok(handle.into())
+    }
+
+    pub(crate) fn closure(&self, reference: FnRef) -> &LuaClosure {
+        self.closures.get(reference.arena_handle())
+    }
+
+    pub(crate) fn native(&self, reference: FnRef) -> &NativeClosure {
+        self.natives.get(reference.arena_handle())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Lua;
+
+    #[test]
+    fn memory_limit_rejects_growth_without_changing_the_table() {
+        let mut lua = Lua::new_bare();
+        let table = lua.heap_mut().new_table().unwrap();
+        let used = lua.heap().memory_used();
+        lua.set_memory_limit(used);
+        let error = lua.heap_mut().new_table().unwrap_err();
+        // docs/architecture.md specifies this port-specific error.
+        assert_eq!(error.message(), Some("not enough memory"));
+        let error = lua
+            .heap_mut()
+            .rawset(table, Value::Number(1.0), Value::Bool(true))
+            .unwrap_err();
+        assert_eq!(error.message(), Some("not enough memory"));
+        assert!(lua.heap().table(table).is_empty());
+        assert_eq!(lua.heap().memory_used(), used);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "stale heap reference")]
+    fn arena_generation_is_checked_after_slot_reuse() {
+        let mut lua = Lua::new_bare();
+        let stale = lua.heap_mut().new_table().unwrap();
+        lua.gc_collect();
+        let fresh = lua.heap_mut().new_table().unwrap();
+        assert_eq!(stale.index, fresh.index);
+        let _ = lua.heap().table(stale);
+    }
+}

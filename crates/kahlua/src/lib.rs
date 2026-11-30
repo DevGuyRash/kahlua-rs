@@ -1,3 +1,23 @@
 //! kahlua-rs: an unofficial Rust port of Kahlua2, the Lua 5.1 virtual machine for Java.
 
 #![forbid(unsafe_code)]
+
+mod error;
+mod gc;
+mod heap;
+mod lua;
+mod number;
+pub mod stdlib;
+mod string;
+mod table;
+mod value;
+mod vm;
+
+pub use error::Error;
+pub use heap::Heap;
+pub use kahlua_compiler::Proto;
+pub use lua::{BytecodeLoader, Lua, Pin};
+pub use string::LuaStr;
+pub use table::{Table, TableCursor};
+pub use value::{CoRef, FnRef, StrRef, TableRef, UdRef, Value, ValueType};
+pub use vm::{Ctx, NativeFn, Ret};

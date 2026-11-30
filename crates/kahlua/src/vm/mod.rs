@@ -1,0 +1,299 @@
+mod context;
+mod execute;
+mod meta;
+mod validate;
+
+use std::{
+    collections::BTreeMap,
+    mem::size_of,
+    sync::{Arc, atomic::AtomicBool},
+};
+
+use crate::{
+    Error, FnRef, Heap, TableRef, Value,
+    value::{CoRef, ProtoRef, UpRef},
+};
+
+pub use context::Ctx;
+
+pub type NativeFn = fn(&mut Ctx<'_>) -> Result<Ret, Error>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Ret {
+    Values(usize),
+    Yield(usize),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum NativeCode {
+    Host(NativeFn),
+    ProtectedCall,
+    Resume,
+}
+
+pub(crate) struct NativeClosure {
+    pub code: NativeCode,
+    pub name: Box<str>,
+    pub upvalues: Box<[Value]>,
+}
+
+impl NativeClosure {
+    pub fn allocation_size(&self) -> usize {
+        self.name.len() + size_of_val(self.upvalues.as_ref())
+    }
+}
+
+pub(crate) struct LoadedProto {
+    pub source: Arc<str>,
+    pub code: Box<[u32]>,
+    pub constants: Box<[Value]>,
+    pub children: Box<[ProtoRef]>,
+    pub lines: Box<[u32]>,
+    pub params: usize,
+    pub vararg: bool,
+    pub registers: usize,
+    pub upvalues: usize,
+}
+
+impl LoadedProto {
+    pub fn allocation_size(&self) -> usize {
+        self.source.len()
+            + size_of_val(&*self.code)
+            + size_of_val(&*self.constants)
+            + size_of_val(&*self.children)
+            + size_of_val(&*self.lines)
+    }
+}
+
+pub(crate) struct LuaClosure {
+    pub proto: ProtoRef,
+    pub env: TableRef,
+    pub upvalues: Box<[UpRef]>,
+}
+
+impl LuaClosure {
+    pub fn allocation_size(&self) -> usize {
+        size_of_val(&*self.upvalues)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum UpValue {
+    Open(CoRef, usize),
+    Closed(Value),
+}
+
+#[derive(Clone, Copy)]
+enum ReturnTo {
+    Boundary,
+    Registers { dest: usize, count: Option<usize> },
+    One(usize),
+    Discard,
+    Compare { invert: bool, skip_if: bool },
+    GenericFor { base: usize, count: usize },
+    Concat { dest: usize, first: usize, next: usize },
+    Tail,
+    Protected,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameKind {
+    Lua,
+    Native,
+    Protected,
+    Resume,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Frame {
+    pub function: FnRef,
+    start: usize,
+    base: usize,
+    top: usize,
+    pub pc: usize,
+    kind: FrameKind,
+    can_yield: bool,
+    return_to: ReturnTo,
+}
+
+pub(crate) struct Coroutine {
+    pub env: TableRef,
+    pub parent: Option<CoRef>,
+    pub entry: Option<FnRef>,
+    pub stack: Vec<Value>,
+    pub frames: Vec<Frame>,
+    pub open: BTreeMap<usize, UpRef>,
+    suspended: Option<ReturnTo>,
+}
+
+impl Coroutine {
+    pub fn new(env: TableRef, entry: Option<FnRef>) -> Self {
+        Self {
+            env,
+            entry,
+            parent: None,
+            stack: Vec::new(),
+            frames: Vec::new(),
+            open: BTreeMap::new(),
+            suspended: None,
+        }
+    }
+
+    pub fn allocation_size(&self) -> usize {
+        self.stack.len() * size_of::<Value>()
+            + self.frames.len() * size_of::<Frame>()
+            + self.open.len() * OPEN_UPVALUE_BYTES
+    }
+
+    pub fn status(&self) -> &'static str {
+        if self.parent.is_some() {
+            "normal"
+        } else if self.entry.is_some() || self.suspended.is_some() {
+            "suspended"
+        } else {
+            "dead"
+        }
+    }
+}
+
+const OPEN_UPVALUE_BYTES: usize = size_of::<(usize, UpRef)>();
+const MAX_STACK: usize = 1000;
+const MAX_FRAMES: usize = 100;
+const MAX_NATIVE_DEPTH: usize = 200;
+
+pub(crate) struct Vm {
+    pub heap: Heap,
+    pub globals: TableRef,
+    pub registry: TableRef,
+    pub metatables: [Option<TableRef>; 8],
+    pub main: CoRef,
+    pub current: CoRef,
+    pub pins: std::collections::HashMap<u64, Value>,
+    pub oom: Value,
+    pub empty: Value,
+    pub stress: bool,
+    pub collect_requested: bool,
+    pub bytecode_loader: Option<crate::BytecodeLoader>,
+    pub interrupt: Arc<AtomicBool>,
+    pub instruction_limit: Option<u64>,
+    pub(crate) remaining: u64,
+    pub(crate) native_depth: usize,
+}
+
+impl Vm {
+    fn co(&self, co: CoRef) -> &Coroutine {
+        self.heap.coroutines.get(co.into())
+    }
+
+    fn active(&self) -> &Coroutine {
+        self.co(self.current)
+    }
+
+    fn active_mut(&mut self) -> &mut Coroutine {
+        self.heap.coroutines.get_mut(self.current.into())
+    }
+
+    fn frame(&self) -> Frame {
+        *self.active().frames.last().expect("executing coroutine has a frame")
+    }
+
+    fn stack_resize(&mut self, len: usize) -> Result<(), Error> {
+        if len > MAX_STACK {
+            return Err(Error::runtime("Stack overflow"));
+        }
+        let old_len = self.active().stack.len();
+        self.heap.charge(len.saturating_sub(old_len) * size_of::<Value>())?;
+        self.heap.bytes -= old_len.saturating_sub(len) * size_of::<Value>();
+        self.active_mut().stack.resize(len, Value::Nil);
+        Ok(())
+    }
+
+    fn stack_truncate(&mut self, len: usize) {
+        let old_len = self.active().stack.len();
+        self.active_mut().stack.truncate(len);
+        self.heap.bytes -= old_len.saturating_sub(len) * size_of::<Value>();
+    }
+
+    fn pop_frame(&mut self) -> Frame {
+        let frame = self.active_mut().frames.pop().expect("executing coroutine has a frame");
+        self.heap.bytes -= size_of::<Frame>();
+        self.close_upvalues(frame.base);
+        frame
+    }
+
+    fn close_upvalues(&mut self, base: usize) {
+        while let Some((&index, &reference)) = self.active().open.last_key_value() {
+            if index < base {
+                break;
+            }
+            let value = self.active().stack[index];
+            *self.heap.upvalues.get_mut(reference.into()) = UpValue::Closed(value);
+            self.active_mut().open.pop_last();
+            self.heap.bytes -= OPEN_UPVALUE_BYTES;
+        }
+    }
+
+    fn capture(&mut self, index: usize) -> Result<UpRef, Error> {
+        if let Some(&reference) = self.active().open.get(&index) {
+            return Ok(reference);
+        }
+        self.heap.charge(OPEN_UPVALUE_BYTES)?;
+        match self.heap.new_upvalue(UpValue::Open(self.current, index), 0) {
+            Ok(reference) => {
+                self.active_mut().open.insert(index, reference);
+                Ok(reference)
+            }
+            Err(error) => {
+                self.heap.bytes -= OPEN_UPVALUE_BYTES;
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn trace(&self, co: CoRef, level: usize, count: usize, halt_at: usize) -> String {
+        let frames = &self.co(co).frames;
+        let mut trace = String::new();
+        for frame in frames
+            .iter()
+            .enumerate()
+            .rev()
+            .skip(level)
+            .take(count)
+            .take_while(|(index, _)| *index >= halt_at)
+            .map(|(_, frame)| frame)
+        {
+            self.append_trace(&mut trace, *frame);
+        }
+        trace
+    }
+
+    fn append_trace(&self, trace: &mut String, frame: Frame) {
+        use std::fmt::Write;
+        if frame.function.is_native() {
+            let _ = writeln!(trace, "at {}", self.heap.native(frame.function).name);
+        } else {
+            let proto = self.heap.protos.get(self.heap.closure(frame.function).proto.into());
+            if let Some(line) = frame.pc.checked_sub(1).and_then(|pc| proto.lines.get(pc)) {
+                let _ = writeln!(trace, "at {}:{line}", proto.source);
+            }
+        }
+    }
+
+    pub fn environment(&self) -> TableRef {
+        self.active().env
+    }
+
+    pub fn set_environment(&mut self, env: TableRef) {
+        self.active_mut().env = env;
+    }
+
+    pub fn frame_at(&self, level: usize) -> Result<FnRef, Error> {
+        self.active()
+            .frames
+            .iter()
+            .rev()
+            .nth(level)
+            .map(|frame| frame.function)
+            .ok_or_else(|| Error::runtime("Level too high"))
+    }
+}

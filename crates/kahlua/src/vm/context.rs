@@ -1,0 +1,179 @@
+use super::{Frame, NativeClosure, NativeCode, Vm, execute::CallStyle, meta::Lookup};
+use crate::{Error, Heap, StrRef, TableRef, Value, ValueType, value::FnRef};
+
+/// The arguments and result stack of one native call.
+///
+/// Arguments are indexed from one and native upvalues from zero. A callback through
+/// `call`, `index`, `set_index` or `tostring` can run the collector. Push any live
+/// heap values the callback will need afterward, unless an existing root already owns them.
+pub struct Ctx<'a> {
+    pub(crate) vm: &'a mut Vm,
+    pub(super) frame: Frame,
+}
+
+impl Ctx<'_> {
+    pub fn nargs(&self) -> usize {
+        self.frame.top - self.frame.base
+    }
+
+    pub fn arg(&self, n: usize) -> Value {
+        if n == 0 || n > self.nargs() {
+            Value::Nil
+        } else {
+            self.vm.active().stack[self.frame.base + n - 1]
+        }
+    }
+
+    pub fn push(&mut self, value: Value) -> Result<(), Error> {
+        let index = self.vm.active().stack.len();
+        self.vm.stack_resize(index + 1)?;
+        self.vm.set(index, value);
+        Ok(())
+    }
+
+    pub fn push_str(&mut self, text: &str) -> Result<(), Error> {
+        let string = self.heap().intern(text)?;
+        self.push(Value::Str(string))
+    }
+
+    pub fn upvalue(&self, i: usize) -> Value {
+        self.vm
+            .heap
+            .native(self.frame.function)
+            .upvalues
+            .get(i)
+            .copied()
+            .unwrap_or(Value::Nil)
+    }
+
+    pub fn set_upvalue(&mut self, i: usize, value: Value) -> Result<(), Error> {
+        let closure = self.vm.heap.natives.get_mut(self.frame.function.arena_handle());
+        let slot = closure
+            .upvalues
+            .get_mut(i)
+            .ok_or_else(|| Error::runtime("invalid native upvalue index"))?;
+        *slot = value;
+        Ok(())
+    }
+
+    pub fn heap(&mut self) -> &mut Heap {
+        &mut self.vm.heap
+    }
+
+    pub fn globals(&self) -> TableRef {
+        self.vm.environment()
+    }
+
+    pub fn registry(&self) -> TableRef {
+        self.vm.registry
+    }
+
+    pub fn set_type_metatable(&mut self, kind: ValueType, table: Option<TableRef>) {
+        self.vm.set_type_metatable(kind, table);
+    }
+
+    pub fn new_native(&mut self, name: &str, func: super::NativeFn, upvalues: &[Value]) -> Result<FnRef, Error> {
+        self.vm.heap.new_native(NativeClosure {
+            code: NativeCode::Host(func),
+            name: name.into(),
+            upvalues: upvalues.into(),
+        })
+    }
+
+    pub fn call(&mut self, function: Value, args: &[Value]) -> Result<Vec<Value>, Error> {
+        self.vm.call_boundary(function, args)
+    }
+
+    pub fn index(&mut self, object: Value, key: Value) -> Result<Value, Error> {
+        match self.vm.find_index(object, key)? {
+            Lookup::Value(value) => Ok(value),
+            Lookup::Call(fun) => self.call_meta(fun, [object, key, Value::Nil]),
+        }
+    }
+
+    pub fn set_index(&mut self, object: Value, key: Value, value: Value) -> Result<(), Error> {
+        if let Some(fun) = self.vm.find_newindex(object, key, value)? {
+            self.call_meta(fun, [object, key, value])?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn call_meta(&mut self, fun: Value, args: [Value; 3]) -> Result<Value, Error> {
+        self.vm
+            .call_boundary_with_style(fun, &args, CallStyle::Direct)
+            .map(|values| values.first().copied().unwrap_or(Value::Nil))
+    }
+
+    pub fn tostring(&mut self, value: Value) -> Result<StrRef, Error> {
+        self.tostring_value(value).and_then(|value| match value {
+            Value::Str(s) => Ok(s),
+            _ => Err(Error::runtime("expected a string")),
+        })
+    }
+
+    pub(crate) fn tostring_value(&mut self, value: Value) -> Result<Value, Error> {
+        if let Some(string) = self.vm.raw_string(value)? {
+            return Ok(Value::Str(string));
+        }
+        let fallback = match value {
+            Value::Function(f) => {
+                let (kind, index) = if f.is_native() {
+                    ("function", f.arena_handle().index)
+                } else {
+                    ("closure", f.index)
+                };
+                format!("{kind} 0x{index}")
+            }
+            Value::Nil | Value::Bool(_) => self.vm.java_string(value, true),
+            _ => {
+                let fun = self.vm.meta(value, "__tostring");
+                if !fun.is_nil() {
+                    let result = self.call_meta(fun, [value, Value::Nil, Value::Nil])?;
+                    if matches!(result, Value::Nil | Value::Str(_)) {
+                        return Ok(result);
+                    }
+                    return Err(self.vm.cast_error(result, "java.lang.String"));
+                }
+                self.vm.java_string(value, true)
+            }
+        };
+        self.heap().intern(&fallback).map(Value::Str)
+    }
+
+    pub fn error_str(&mut self, message: impl Into<String>) -> Error {
+        Error::runtime(message)
+    }
+
+    pub fn require_arg(&self, n: usize, function: &str) -> Result<Value, Error> {
+        let value = self.arg(n);
+        if value.is_nil() {
+            Err(Error::runtime(format!("missing argument #{n}to '{function}'")))
+        } else {
+            Ok(value)
+        }
+    }
+
+    pub fn check_str(&mut self, n: usize, function: &str) -> Result<StrRef, Error> {
+        let value = self.require_arg(n, function)?;
+        self.vm
+            .raw_string(value)?
+            .ok_or_else(|| Self::argument_error(n, function, "string", "nil"))
+    }
+
+    pub fn check_number(&self, n: usize, function: &str) -> Result<f64, Error> {
+        let value = self.require_arg(n, function)?;
+        self.vm
+            .raw_number(value)
+            .ok_or_else(|| Self::argument_error(n, function, "double", "nil"))
+    }
+
+    pub fn opt_number(&self, n: usize) -> Option<f64> {
+        self.vm.raw_number(self.arg(n))
+    }
+
+    pub fn argument_error(n: usize, function: &str, expected: &str, got: &str) -> Error {
+        Error::runtime(format!(
+            "bad argument #{n} to '{function}' ({expected} expected, got {got})"
+        ))
+    }
+}
