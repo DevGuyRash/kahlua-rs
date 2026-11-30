@@ -108,7 +108,7 @@ public final class ReferenceRunner {
                     if (file == null) throw new RuntimeException("module not found: " + name);
                     Object value;
                     try {
-                        value = run(thread, env, file);
+                        value = runFile(thread, env, file);
                     } catch (RuntimeException e) {
                         throw e;
                     } catch (Exception e) {
@@ -128,7 +128,7 @@ public final class ReferenceRunner {
                 return frame.push(claimed.add(name) ? Boolean.TRUE : Boolean.FALSE);
             });
             try {
-                run(thread, env, script);
+                runFile(thread, env, script);
             } catch (Exception e) {
                 System.out.println("REFERENCE ERROR " + e.getMessage());
                 System.out.flush();
@@ -138,7 +138,7 @@ public final class ReferenceRunner {
         }
     }
 
-    private static Object run(KahluaThread thread, KahluaTable env, Path file) throws Exception {
+    private static Object runFile(KahluaThread thread, KahluaTable env, Path file) throws Exception {
         String source = Files.readString(file, StandardCharsets.UTF_8);
         LuaClosure closure = LuaCompiler.loadstring(source, file.getFileName().toString(), env);
         // Project Zomboid's KahluaThread.pcall(Object) reads the length of a null argument array, so the
