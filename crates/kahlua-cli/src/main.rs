@@ -49,7 +49,11 @@ fn run(args: &[String]) -> ExitCode {
         }
     }
     if let Some(parent) = script.parent() {
-        roots.push(if parent.as_os_str().is_empty() { PathBuf::from(".") } else { parent.to_path_buf() });
+        roots.push(if parent.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            parent.to_path_buf()
+        });
     }
     let started = clock_start();
     let _ = started;
@@ -70,7 +74,8 @@ fn execute(script: &Path, roots: &[PathBuf], script_args: &[String]) -> Result<(
     let root_table = lua.heap_mut().new_table()?;
     for (i, root) in roots.iter().enumerate() {
         let text = lua.heap_mut().intern(&root.to_string_lossy())?;
-        lua.heap_mut().rawset(root_table, Value::Number((i + 1) as f64), Value::Str(text))?;
+        lua.heap_mut()
+            .rawset(root_table, Value::Number((i + 1) as f64), Value::Str(text))?;
     }
     set_field(&mut lua, registry, ROOTS, Value::Table(root_table))?;
     let loaded = lua.heap_mut().new_table()?;
@@ -79,7 +84,8 @@ fn execute(script: &Path, roots: &[PathBuf], script_args: &[String]) -> Result<(
     let arg_table = lua.heap_mut().new_table()?;
     for (i, arg) in script_args.iter().enumerate() {
         let text = lua.heap_mut().intern(arg)?;
-        lua.heap_mut().rawset(arg_table, Value::Number((i + 1) as f64), Value::Str(text))?;
+        lua.heap_mut()
+            .rawset(arg_table, Value::Number((i + 1) as f64), Value::Str(text))?;
     }
     set_field(&mut lua, globals, "ARGS", Value::Table(arg_table))?;
 
@@ -89,7 +95,10 @@ fn execute(script: &Path, roots: &[PathBuf], script_args: &[String]) -> Result<(
     }
 
     let source = std::fs::read_to_string(script).map_err(|e| Error::runtime(format!("{}: {e}", script.display())))?;
-    let name = script.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = script
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let chunk = lua.load(&source, &name)?;
     lua.call(chunk, &[])?;
     Ok(())
@@ -136,7 +145,10 @@ fn require(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         return Err(Error::runtime(format!("module not found: {name}")));
     };
     let source = std::fs::read_to_string(&path).map_err(|e| Error::runtime(format!("{}: {e}", path.display())))?;
-    let chunk_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let chunk_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let proto = kahlua_compile(&source, &chunk_name)?;
     let env = ctx.globals();
     let function = ctx.load_proto(&proto, &chunk_name, env)?;
