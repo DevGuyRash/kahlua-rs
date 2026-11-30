@@ -1,3 +1,146 @@
 //! Project Zomboid's Kahlua on kahlua-rs.
+//!
+//! [`profile`] builds the environment the game's own Kahlua has: the native libraries, the `stdlib.lua` the
+//! install carries (read from the install at run time, never copied here), the natives the game adds, and the
+//! call limits it raised. Every difference from upstream Kahlua2 is reproduced from behaviour recorded in the
+//! game's own Kahlua by the probes under `tests/parity`, through
+//! `tools/reference/regenerate-parity-expected.sh`; nothing is copied or decompiled from the game.
+//!
+//! What a host adds for itself is in [`host`]: a seeded `ZombRand` and `getTimestampMs`. They are not part of
+//! the profile, because the game installs them from Java and so a Kahlua built from the install has neither.
 
 #![forbid(unsafe_code)]
+
+pub mod host;
+mod natives;
+pub mod reference;
+mod require;
+
+use std::path::Path;
+
+use kahlua::{Error, Lua};
+
+pub use require::{Require, game_roots};
+
+/// The install the differences in this crate were reproduced from, as the probes recorded it.
+pub const CHECKED_BUILD: &str = "Project Zomboid Build 42 (unstable), Steam depot of 2025-11";
+/// `_VERSION` as that install's Kahlua reports it.
+pub const CHECKED_KAHLUA_VERSION: &str = "Kahlua 2.1.0 for Lua 5.1 (J2SE)";
+/// The length and the FNV-1a hash of that install's `stdlib.lua`, so a host can tell whether it has the same one.
+pub const CHECKED_STDLIB_BYTES: usize = 3183;
+pub const CHECKED_STDLIB_HASH: u64 = 0xd30b_3af4_95f9_f685;
+
+/// How deep the game's Kahlua lets a program go, measured by `tests/parity/limits.lua`.
+///
+/// Upstream's `Coroutine` stops at 100 call frames and 1000 stack values; the game raised both, and the probe
+/// measures the raised values in the same shapes upstream was measured in, so the difference between the two
+/// recordings is the difference between the two constants.
+pub const MAX_FRAMES: usize = 100;
+pub const MAX_STACK: usize = 1000;
+
+/// What the install the profile was built from says about itself.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Build {
+    /// The install this crate's differences were reproduced from: [`CHECKED_BUILD`].
+    pub checked: &'static str,
+    /// `_VERSION` as the profile's own environment reports it.
+    pub kahlua_version: String,
+    /// The `stdlib.lua` the profile loaded: its length in bytes and an FNV-1a hash of its bytes.
+    pub stdlib_bytes: usize,
+    pub stdlib_hash: u64,
+    /// Whether that `stdlib.lua` is byte for byte the one the probes recorded.
+    pub as_checked: bool,
+}
+
+/// An install a host can find without being told where it is.
+///
+/// `KAHLUA_PZ_GAME_DIR` first, then the folders Steam installs into on each platform. Only a folder holding
+/// both `stdlib.lua` and `projectzomboid.jar` counts, so a leftover folder is not mistaken for an install.
+pub fn find_game_dir() -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(named) = std::env::var_os("KAHLUA_PZ_GAME_DIR") {
+        candidates.push(std::path::PathBuf::from(named));
+    }
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        for steam in [
+            home.join(".local/share/Steam"),
+            home.join(".steam/steam"),
+            home.join("Library/Application Support/Steam"),
+        ] {
+            candidates.push(steam.join("steamapps/common/ProjectZomboid/projectzomboid"));
+            candidates.push(steam.join("steamapps/common/ProjectZomboid"));
+        }
+    }
+    for drive in ["C:/Program Files (x86)/Steam", "C:/Program Files/Steam"] {
+        candidates.push(std::path::PathBuf::from(drive).join("steamapps/common/ProjectZomboid"));
+    }
+    candidates
+        .into_iter()
+        .find(|dir| dir.join("stdlib.lua").is_file() && dir.join("projectzomboid.jar").is_file())
+}
+
+/// The game's Kahlua: a state whose environment is the one the install has.
+///
+/// `game_dir` is the folder that holds `projectzomboid.jar` and `stdlib.lua`.
+pub fn profile(game_dir: &Path) -> Result<Lua, Error> {
+    profile_build(game_dir).map(|(lua, _)| lua)
+}
+
+/// [`profile`], and what the install it was built from says about itself.
+pub fn profile_build(game_dir: &Path) -> Result<(Lua, Build), Error> {
+    let path = game_dir.join("stdlib.lua");
+    let source =
+        std::fs::read_to_string(&path).map_err(|error| Error::runtime(format!("{}: {error}", path.display())))?;
+
+    let mut lua = Lua::new_bare();
+    lua.set_call_limits(MAX_FRAMES, MAX_STACK);
+    natives::register(&mut lua)?;
+    // The install's own stdlib.lua, in place of the one upstream embeds.
+    let chunk = lua.load(&source, "stdlib.lua")?;
+    lua.call(chunk, &[])?;
+
+    let version = match lua.get_global("_VERSION") {
+        kahlua::Value::Str(text) => lua.heap().string(text).to_utf8_lossy(),
+        _ => String::new(),
+    };
+    let hash = fnv1a(source.as_bytes());
+    let build = Build {
+        checked: CHECKED_BUILD,
+        kahlua_version: version,
+        stdlib_bytes: source.len(),
+        stdlib_hash: hash,
+        as_checked: source.len() == CHECKED_STDLIB_BYTES && hash == CHECKED_STDLIB_HASH,
+    };
+    Ok((lua, build))
+}
+
+/// FNV-1a over the bytes, so an install's `stdlib.lua` has a name a host can compare without a hash crate.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hash_is_fnv_1a() {
+        // The published FNV-1a 64 test vectors.
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
+    fn an_install_without_a_stdlib_is_an_error() {
+        let Err(error) = profile(Path::new("/no/such/install")) else {
+            panic!("there is no install at /no/such/install");
+        };
+        assert!(error.to_string().contains("stdlib.lua"), "{error}");
+    }
+}

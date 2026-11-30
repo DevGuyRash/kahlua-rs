@@ -32,4 +32,5 @@ name = "kahlua-pz"
 version = "0.1.0"
 dependencies = [
  "kahlua",
+ "kahlua-java",
 ]
