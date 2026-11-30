@@ -68,6 +68,14 @@ fn at(units: &[u16], index: usize) -> u16 {
     units.get(index).copied().unwrap_or(0)
 }
 
+/// Upstream takes a substring whose end lies before its start, or past the end of the string, when
+/// a back reference has moved the match backwards; both throw a Java exception there.
+fn slice(src: &[u16], start: usize, end: usize) -> Result<Vec<u16>, Error> {
+    src.get(start..end)
+        .map(<[u16]>::to_vec)
+        .ok_or_else(|| Error::runtime("invalid capture index"))
+}
+
 fn units_of(ctx: &Ctx<'_>, string: StrRef) -> Vec<u16> {
     ctx.vm.heap.string(string).units().collect()
 }
@@ -337,8 +345,9 @@ impl<'a> Matcher<'a> {
         let capture = self.captures[index];
         match capture.len {
             CAP_POSITION => Ok(Some(Captured::Position(capture.init + 1))),
-            // Upstream takes a substring of negative length here and throws a Java exception.
-            CAP_UNFINISHED => Err(Error::runtime("unfinished capture")),
+            // Upstream takes a substring of negative length here and throws a Java exception. A
+            // length below `CAP_POSITION` only arises from a back reference stepping backwards.
+            len if len < 0 => Err(Error::runtime("unfinished capture")),
             len => Ok(Some(Captured::Slice(capture.init, capture.init + len as usize))),
         }
     }
@@ -453,7 +462,9 @@ impl<'a> Matcher<'a> {
 
     fn end_capture(&mut self, s: usize, p: usize) -> Result<Option<usize>, Error> {
         let level = self.capture_to_close()?;
-        self.captures[level].len = (s - self.captures[level].init) as isize;
+        // Java subtracts two remaining-length counts, which is signed: a back reference that moved
+        // the match backwards closes the capture with a negative length.
+        self.captures[level].len = s as isize - self.captures[level].init as isize;
         let result = self.do_match(s, p)?;
         if result.is_none() {
             self.captures[level].len = CAP_UNFINISHED;
@@ -652,7 +663,7 @@ fn push_one_capture(
     whole: Option<(usize, usize)>,
 ) -> Result<(), Error> {
     // Upstream pushes the whole match for capture zero when the pattern had no captures.
-    let slice = match matcher.capture(index)? {
+    let (start, end) = match matcher.capture(index)? {
         Some(Captured::Position(position)) => return ctx.push(Value::Number(position as f64)),
         Some(Captured::Slice(start, end)) => (start, end),
         None => match whole.filter(|_| index == 0) {
@@ -660,7 +671,7 @@ fn push_one_capture(
             None => return Err(Error::runtime("invalid capture index")),
         },
     };
-    let text = matcher.src[slice.0..slice.1].to_vec();
+    let text = slice(matcher.src, start, end)?;
     push_string(ctx, &text)
 }
 
@@ -797,8 +808,8 @@ fn add_value(
     }
     let matched = match matcher.capture(0)? {
         Some(Captured::Position(position)) => number_to_string(position as f64).encode_utf16().collect(),
-        Some(Captured::Slice(start, stop)) => matcher.src[start..stop].to_vec(),
-        None => matcher.src[s..end].to_vec(),
+        Some(Captured::Slice(start, stop)) => slice(matcher.src, start, stop)?,
+        None => slice(matcher.src, s, end)?,
     };
     let key = Value::Str(ctx.heap().intern_units(&matched)?);
     let value = match replacement {
@@ -840,12 +851,12 @@ fn add_string(
             // A trailing per cent reads the NUL past the end of the template, as upstream does.
             result.push(c);
         } else if c == ZERO {
-            result.extend_from_slice(&matcher.src[s..end]);
+            result.extend_from_slice(&slice(matcher.src, s, end)?);
         } else {
             let index = usize::try_from(i64::from(c) - i64::from(b'1')).unwrap_or(usize::MAX);
             match matcher.capture(index)? {
                 Some(Captured::Position(position)) => result.extend(number_to_string(position as f64).encode_utf16()),
-                Some(Captured::Slice(start, stop)) => result.extend_from_slice(&matcher.src[start..stop]),
+                Some(Captured::Slice(start, stop)) => result.extend_from_slice(&slice(matcher.src, start, stop)?),
                 None => return Err(Error::runtime("invalid capture index")),
             }
         }
@@ -1915,6 +1926,33 @@ mod tests {
         }
     }
 
+    /// A back reference to the capture it sits inside is the one Kahlua lets through, and it moves
+    /// the match backwards. Nothing here may index out of its own string.
+    #[test]
+    fn a_back_reference_inside_its_own_capture_moves_backwards() {
+        let mut lua = new_lua();
+        let subject = text(&mut lua, "abcabc");
+        // The capture closes empty where the step back lands on its own start.
+        let p = text(&mut lua, "(b%1)");
+        assert_eq!(call1(&mut lua, "match", &[subject, p]), "");
+        let p = text(&mut lua, "(a%1)");
+        assert_eq!(call(&mut lua, "find", &[subject, p]), ["1", "0", ""]);
+        let dot = text(&mut lua, ".");
+        // The match is empty, so each "a" takes the replacement and is then copied over.
+        assert_eq!(call(&mut lua, "gsub", &[subject, p, dot]), [".abc.abc", "2"]);
+        // Elsewhere the capture closes with a negative length, and upstream's own branches decide
+        // what that means: one step back is `CAP_UNFINISHED`, two is `CAP_POSITION`.
+        let p = text(&mut lua, "(%1)");
+        assert_eq!(
+            fails(&mut lua, "match", &[subject, p, number(2.0)]),
+            "unfinished capture"
+        );
+        let p = text(&mut lua, "(%1%1)");
+        assert_eq!(call1(&mut lua, "match", &[subject, p, number(3.0)]), "3");
+        let p = text(&mut lua, "(bc%1%1)");
+        assert_eq!(call1(&mut lua, "match", &[subject, p, number(2.0)]), "");
+    }
+
     #[test]
     fn malformed_patterns_report_kahluas_wording() {
         let mut lua = new_lua();
@@ -2024,11 +2062,7 @@ mod tests {
             ("1.235e+00", "%#.3e", &[N(1.23456)]),
             ("1.235E+03", "%#.3E", &[N(1234.56)]),
             ("+00000000001.235E+17", "%+020.3E", &[N(123456789123456789.0)]),
-            (
-                "+00000000001.235E-14",
-                "%+020.3E",
-                &[N(0.0000000000000123456789123456789)],
-            ),
+            ("+00000000001.235E-14", "%+020.3E", &[N(1.234_567_891_234_567_9e-14)]),
             ("0.0001", "%g", &[N(0.0001)]),
             ("0.000100000", "%#g", &[N(0.0001)]),
             ("-0.000100000", "%#g", &[N(-0.0001)]),
