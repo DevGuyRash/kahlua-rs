@@ -134,6 +134,17 @@ fn a_long_string_keeps_everything_but_its_first_newline() {
     assert_eq!(text("[[a [[ b ]]"), "a [[ b ");
 }
 
+/// A long string is gathered into the same byte buffer and decoded the same way, and it has no escapes, so
+/// what it holds is whatever its own characters leave in that buffer.
+#[test]
+fn a_long_string_is_decoded_like_a_short_one() {
+    assert_eq!(units("[[ö]]"), vec![0xfffd]);
+    // The two characters whose low bytes are the UTF-8 of U+00E9 spell U+00E9 in the string.
+    assert_eq!(units("[[\u{c3}\u{a9}]]"), vec![0x00e9]);
+    // A backslash is a backslash in a long string, so these are eight characters and not two bytes.
+    assert_eq!(text(r"[[\195\169]]"), r"\195\169");
+}
+
 #[test]
 fn a_comment_runs_to_the_end_of_its_line_or_its_bracket() {
     let compiles = |source: &str| compile(source, "@t").map(|p| p.lines.len());
