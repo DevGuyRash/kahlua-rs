@@ -1,0 +1,1 @@
+E @bad-longcomment_eof:2: unfinished long comment near `<eof>`

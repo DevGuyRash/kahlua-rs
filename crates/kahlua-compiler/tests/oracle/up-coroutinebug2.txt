@@ -1,0 +1,77 @@
+F 0
+N @up-coroutinebug2
+H params=0 vararg=1 upvals=0 stack=3 ncode=21 nconst=4 nproto=2
+I 0 1 5
+I 1 5 100
+I 2 1 16810012
+I 3 6 16453
+I 4 6 4227159
+I 5 6 2147483670
+I 6 6 16514
+I 7 6 8388738
+I 8 6 16793692
+I 9 10 69
+I 10 15 16548
+I 11 10 16826460
+I 12 15 49287
+I 13 15 8388608
+I 14 18 16453
+I 15 18 4227159
+I 16 18 2147483670
+I 17 18 16514
+I 18 18 8388738
+I 19 18 16793692
+I 20 18 8388638
+K 0 str 5 70 63 61 6c 6c
+K 1 str 6 61 73 73 65 72 74
+K 2 bool 1
+K 3 str 3 65 72 72
+F 0.0
+N @up-coroutinebug2
+H params=0 vararg=0 upvals=0 stack=2 ncode=6 nconst=3 nproto=1
+I 0 2 16389
+I 1 2 4227078
+I 2 4 100
+I 3 2 16810012
+I 4 4 7
+I 5 5 8388638
+K 0 str 4 63 6f 72 6f
+K 1 str 9 63 6f 72 6f 75 74 69 6e 65
+K 2 str 6 63 72 65 61 74 65
+F 0.0.0
+N @up-coroutinebug2
+H params=0 vararg=0 upvals=0 stack=2 ncode=5 nconst=3 nproto=0
+I 0 3 5
+I 1 3 4210694
+I 2 3 32833
+I 3 3 16793628
+I 4 4 8388638
+K 0 str 9 63 6f 72 6f 75 74 69 6e 65
+K 1 str 5 79 69 65 6c 64
+K 2 num 405ec00000000000
+F 0.1
+N @up-coroutinebug2
+H params=0 vararg=0 upvals=0 stack=4 ncode=17 nconst=6 nproto=0
+I 0 11 5
+I 1 11 4210694
+I 2 11 32837
+I 3 11 16826396
+I 4 13 49285
+I 5 13 4259927
+I 6 13 2147483670
+I 7 13 16578
+I 8 13 8388802
+I 9 13 16793756
+I 10 14 49285
+I 11 14 12664919
+I 12 14 2147483670
+I 13 14 16578
+I 14 14 8388802
+I 15 14 16793756
+I 16 15 8388638
+K 0 str 9 63 6f 72 6f 75 74 69 6e 65
+K 1 str 6 72 65 73 75 6d 65
+K 2 str 4 63 6f 72 6f
+K 3 str 6 61 73 73 65 72 74
+K 4 bool 1
+K 5 num 405ec00000000000

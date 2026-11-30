@@ -1,0 +1,49 @@
+//! Kahlua2's `LuaCompiler` functions: `loadstring`. (`loadstream` reads a Java `Reader` or `InputStream`, which has
+//! no counterpart here; a host loads text with `Lua::load`.)
+
+use crate::{Error, Lua, NativeFn, Ret, Value, vm::Ctx};
+
+pub fn register(lua: &mut Lua) -> Result<(), Error> {
+    let functions: &[(&str, NativeFn)] = &[("loadstring", loadstring)];
+    for &(name, function) in functions {
+        lua.register(name, function)?;
+    }
+    Ok(())
+}
+
+/// `loadstring(source [, name])`: the compiled chunk as a function over the caller's environment, or `nil` and the
+/// message, as `LuaCompiler.loadstring` catches every failure into a second result.
+fn loadstring(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+    if ctx.nargs() < 1 {
+        return failed(ctx, "not enough arguments");
+    }
+    let source = match ctx.arg(1) {
+        Value::Str(s) => ctx.heap().string(s).units().collect::<Vec<u16>>(),
+        Value::Nil => return failed(ctx, "No source given"),
+        _ => return failed(ctx, "class java.lang.Double cannot be cast to class java.lang.String"),
+    };
+    let name = match ctx.arg(2) {
+        Value::Str(s) if ctx.nargs() >= 2 => Some(ctx.heap().string(s).to_utf8_lossy()),
+        _ => None,
+    };
+    let compiled = match &name {
+        Some(name) => kahlua_compiler::compile_units(&source, name),
+        None => kahlua_compiler::compile_anonymous_units(&source),
+    };
+    match compiled {
+        Ok(proto) => {
+            let chunk = name.unwrap_or_else(|| proto.source.to_string());
+            let env = ctx.environment();
+            let function = ctx.load_proto(&proto, &chunk, env)?;
+            ctx.push(Value::Function(function))?;
+            Ok(Ret::Values(1))
+        }
+        Err(error) => failed(ctx, error.message()),
+    }
+}
+
+fn failed(ctx: &mut Ctx<'_>, message: &str) -> Result<Ret, Error> {
+    ctx.push(Value::Nil)?;
+    ctx.push_str(message)?;
+    Ok(Ret::Values(2))
+}

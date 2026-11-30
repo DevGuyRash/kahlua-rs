@@ -4,7 +4,8 @@ description = "Java-compatible numerics for kahlua-rs: Double.toString, Double.v
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-rust-version.workspace = true
+# The workspace asks for a newer toolchain than this crate needs; it builds on 1.85, and is checked there.
+rust-version = "1.85"
 
 [lints]
 workspace = true

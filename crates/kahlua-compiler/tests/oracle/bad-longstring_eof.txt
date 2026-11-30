@@ -1,0 +1,1 @@
+E @bad-longstring_eof:2: unfinished long string near `<eof>`

@@ -47,7 +47,14 @@ public final class ReferenceRunner {
                     }
                 }
                 if (file == null) throw new RuntimeException("module not found: " + name);
-                Object value = run(thread, env, file);
+                Object value;
+                try {
+                    value = run(thread, env, file);
+                } catch (RuntimeException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new RuntimeException(e.getMessage(), e);
+                }
                 loaded.rawset(name, value == null ? Boolean.TRUE : value);
             }
             return frame.push(loaded.rawget(name));

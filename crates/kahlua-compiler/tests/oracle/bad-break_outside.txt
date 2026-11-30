@@ -1,0 +1,1 @@
+E @bad-break_outside:2: no loop to break near `<eof>`

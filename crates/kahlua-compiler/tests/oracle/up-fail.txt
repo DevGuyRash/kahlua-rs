@@ -1,0 +1,48 @@
+F 0
+N @up-fail
+H params=0 vararg=1 upvals=0 stack=8 ncode=22 nconst=7 nproto=2
+I 0 1 1
+I 1 1 16449
+I 2 1 129
+I 3 1 2147729440
+I 4 4 292
+I 5 2 33031
+I 6 8 16676
+I 7 6 49415
+I 8 10 65797
+I 9 10 49477
+I 10 10 16826652
+I 11 11 82309
+I 12 11 33554899
+I 13 11 16794012
+I 14 12 82309
+I 15 12 46235735
+I 16 12 2147483670
+I 17 12 16834
+I 18 12 8389058
+I 19 12 16794012
+I 20 1 2147188767
+I 21 13 8388638
+K 0 num 3ff0000000000000
+K 1 num 4024000000000000
+K 2 str 3 66 6f 6f
+K 3 str 3 62 61 72
+K 4 str 5 70 63 61 6c 6c
+K 5 str 10 74 65 73 74 41 73 73 65 72 74
+K 6 str 10 74 65 73 74 20 65 72 72 6f 72
+F 0.0
+N @up-fail
+H params=0 vararg=0 upvals=0 stack=2 ncode=4 nconst=2 nproto=0
+I 0 3 5
+I 1 3 16449
+I 2 3 16793628
+I 3 4 8388638
+K 0 str 5 65 72 72 6f 72
+K 1 str 10 74 65 73 74 20 65 72 72 6f 72
+F 0.1
+N @up-fail
+H params=0 vararg=0 upvals=0 stack=2 ncode=3 nconst=1 nproto=0
+I 0 7 5
+I 1 7 8405020
+I 2 8 8388638
+K 0 str 3 66 6f 6f

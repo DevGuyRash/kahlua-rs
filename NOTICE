@@ -28,3 +28,18 @@ Kahlua2's compiler is itself derived from LuaJ (Copyright (c) 2007 LuaJ.org, MIT
 kahlua-rs is not affiliated with Kahlua2's author, with LuaJ, with Lua.org or with The Indie Stone. Project
 Zomboid's own modifications to Kahlua are not part of this repository; kahlua-pz reproduces the behaviour they
 show and reads the game's own files from a local installation at run time.
+
+crates/kahlua-java/src/strict is a port of fdlibm 5.3's own routines, the algorithms and constants that Java
+specifies for java.lang.StrictMath. fdlibm carries this notice:
+
+ Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+ Developed at SunSoft, a Sun Microsystems, Inc. business.
+ Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice
+ is preserved.
+
+The port was made from fdlibm's C sources, with the rust-lang/libm crate (MIT) read as a cross-reference for
+those functions where it follows the same line. No OpenJDK source was used: Java's own fdlibm port is GPL, and
+nothing here derives from it. Where fdlibm and Java's specification part company (pow of magnitude one raised to
+an infinity, the one ratio Math.toDegrees multiplies by) the code follows Java, and says so where it does.
+

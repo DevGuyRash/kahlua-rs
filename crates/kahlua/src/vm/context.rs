@@ -93,6 +93,16 @@ impl Ctx<'_> {
         Ok(())
     }
 
+    /// The running coroutine's environment (`LuaCallFrame.getEnvironment`).
+    pub fn environment(&self) -> TableRef {
+        self.vm.environment()
+    }
+
+    /// Instantiate a compiled prototype as a Lua function over `env`.
+    pub fn load_proto(&mut self, proto: &crate::Proto, chunk_name: &str, env: TableRef) -> Result<crate::FnRef, Error> {
+        self.vm.load_proto(proto, chunk_name, env)
+    }
+
     pub fn heap(&mut self) -> &mut Heap {
         &mut self.vm.heap
     }
