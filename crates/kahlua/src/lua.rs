@@ -58,6 +58,7 @@ impl Lua {
         lua.set_global("_VERSION", Value::Str(version))
             .expect("new heap has no memory limit");
         crate::stdlib::base::register(&mut lua).expect("new heap has no memory limit");
+        crate::stdlib::string::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::coroutine::register(&mut lua).expect("new heap has no memory limit");
         lua.vm.collect();
         lua
