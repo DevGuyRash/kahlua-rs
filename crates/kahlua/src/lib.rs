@@ -6,6 +6,7 @@ mod clock;
 mod error;
 mod gc;
 mod heap;
+mod java;
 mod lua;
 mod output;
 pub mod pool;

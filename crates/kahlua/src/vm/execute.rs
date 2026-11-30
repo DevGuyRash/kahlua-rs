@@ -1012,8 +1012,14 @@ impl Vm {
         }
     }
 
+    /// What `OP_FORPREP` and `OP_FORLOOP` raise for a loop value that is not a number: `KahluaUtil.fromDouble`
+    /// casts it to `Double` and reads it, so a nil is a null dereference and anything else a failed cast.
     fn for_number_error(&self, value: Value) -> Error {
-        self.cast_error(value, "java.lang.Double")
+        if value.is_nil() {
+            crate::java::from_double_null()
+        } else {
+            self.cast_error(value, crate::java::class::DOUBLE)
+        }
     }
 
     pub(crate) fn finalize_error(&mut self, error: &mut Error) {

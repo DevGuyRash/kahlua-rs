@@ -25,7 +25,13 @@ fn loadstring(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
             kahlua_java::decode_utf8(&kahlua_java::encode_utf8(&units))
         }
         Value::Nil => return failed(ctx, "No source given"),
-        _ => return failed(ctx, "class java.lang.Double cannot be cast to class java.lang.String"),
+        // `(String) callFrame.get(0)` on anything else, whose ClassCastException `loadstring` catches into
+        // its second result.
+        value => {
+            let message = ctx.vm.cast_error(value, crate::java::class::STRING);
+            let message = message.message.unwrap_or_default();
+            return failed(ctx, &message);
+        }
     };
     let name = match ctx.arg(2) {
         Value::Str(s) if ctx.nargs() >= 2 => Some(ctx.heap().string(s).to_utf8_lossy()),

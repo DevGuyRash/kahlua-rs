@@ -349,19 +349,24 @@ impl Vm {
         self.heap.intern_units(&buffer)
     }
 
+    /// The `ClassCastException` a Kahlua site raises when it casts `value` to `expected`.
+    ///
+    /// A nil never gets here: `(KahluaTable) null` is a null in Java, so a site that is handed one fails at the
+    /// first method it calls on it instead, with that call's own message (`crate::java`).
     pub(crate) fn cast_error(&self, value: Value, expected: &str) -> Error {
+        use crate::java::class;
         let class = match value {
             Value::Nil => return Error::runtime("null"),
-            Value::Bool(_) => "java.lang.Boolean",
-            Value::Number(_) => "java.lang.Double",
-            Value::Str(_) => "java.lang.String",
-            Value::Table(t) if self.heap.table(t).is_array() => "se.krka.kahlua.vm.KahluaArray",
-            Value::Table(_) => "se.krka.kahlua.j2se.KahluaTableImpl",
-            Value::Function(f) if !f.is_native() => "se.krka.kahlua.vm.LuaClosure",
-            Value::Function(_) => "se.krka.kahlua.vm.JavaFunction",
-            Value::Thread(_) => "se.krka.kahlua.vm.Coroutine",
-            Value::Userdata(_) => "java.lang.Object",
+            Value::Bool(_) => class::BOOLEAN,
+            Value::Number(_) => class::DOUBLE,
+            Value::Str(_) => class::STRING,
+            Value::Table(t) if self.heap.table(t).is_array() => class::KAHLUA_ARRAY,
+            Value::Table(_) => class::KAHLUA_TABLE_IMPL,
+            Value::Function(f) if !f.is_native() => class::LUA_CLOSURE,
+            Value::Function(_) => class::JAVA_FUNCTION,
+            Value::Thread(_) => class::COROUTINE,
+            Value::Userdata(_) => class::OBJECT,
         };
-        Error::runtime(format!("{class} cannot be cast to {expected}"))
+        Error::runtime(crate::java::cast(class, expected))
     }
 }

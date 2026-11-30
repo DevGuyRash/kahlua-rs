@@ -2,7 +2,10 @@
 
 use kahlua_java::number_to_string;
 
-use crate::{Ctx, Error, Lua, NativeFn, Ret, TableCursor, TableRef, Value};
+use crate::{
+    Ctx, Error, Lua, NativeFn, Ret, TableCursor, TableRef, Value,
+    java::{self, class},
+};
 
 pub fn register(lua: &mut Lua) -> Result<(), Error> {
     let table = lua.heap_mut().new_table()?;
@@ -23,27 +26,42 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
 }
 
 /// `TableLib.getTable`: the argument count, then Java's cast of the first argument.
-fn get_table(ctx: &Ctx<'_>) -> Result<TableRef, Error> {
+fn get_table(ctx: &Ctx<'_>) -> Result<Option<TableRef>, Error> {
     if ctx.nargs() < 1 {
         return Err(Error::runtime("expected table, got no arguments"));
     }
     table_arg(ctx, 1)
 }
 
-fn table_arg(ctx: &Ctx<'_>, n: usize) -> Result<TableRef, Error> {
+/// The table argument, or `None` for a nil: a Java null passes the cast and fails at the first method the
+/// library calls on it, which [`table_of`] raises.
+fn table_arg(ctx: &Ctx<'_>, n: usize) -> Result<Option<TableRef>, Error> {
     match ctx.arg(n) {
-        Value::Table(table) => Ok(table),
-        value => Err(ctx.vm.cast_error(value, "se.krka.kahlua.vm.KahluaTable")),
+        Value::Table(table) => Ok(Some(table)),
+        Value::Nil => Ok(None),
+        value => Err(ctx.vm.cast_error(value, class::KAHLUA_TABLE)),
     }
 }
 
-/// `KahluaUtil.rawTonumber(...).intValue()`. Kahlua reaches through the result without a
-/// check, so a value that is neither a number nor a numeric string raises Java's own null.
-fn position_arg(ctx: &Ctx<'_>, n: usize) -> Result<i32, Error> {
+/// A `KahluaTable` method on the table a `TableLib` function was handed. Most of them are static, so the table
+/// is the third slot of their frames.
+fn table_of(table: Option<TableRef>, method: &str) -> Result<TableRef, Error> {
+    table.ok_or_else(|| java::invoke(method, java::Null::Slot(java::STATIC_TABLE)))
+}
+
+/// The same for `TableLib`'s two instance methods.
+fn table_in_method(table: Option<TableRef>, method: &str) -> Result<TableRef, Error> {
+    table.ok_or_else(|| java::invoke(method, java::Null::Slot(java::METHOD_TABLE)))
+}
+
+/// `KahluaUtil.rawTonumber(...).intValue()`. Kahlua reaches through the result without a check, so a value
+/// that is neither a number nor a numeric string raises Java's own null, named by where that site keeps it:
+/// `concat` in a local of its own, `insert` and `remove` straight out of the call.
+fn position_arg(ctx: &Ctx<'_>, n: usize, null: java::Null) -> Result<i32, Error> {
     ctx.vm
         .raw_number(ctx.arg(n))
         .map(|number| number as i32)
-        .ok_or_else(|| ctx.vm.cast_error(Value::Nil, "java.lang.Double"))
+        .ok_or_else(|| java::invoke(java::INT_VALUE, null))
 }
 
 /// `KahluaUtil.rawTostring`, appended to a `StringBuffer`: anything but a string or a number
@@ -72,14 +90,19 @@ fn concat(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     } else {
         Vec::new()
     };
-    let first = if nargs >= 3 { position_arg(ctx, 3)? } else { 1 };
-    let last = if nargs >= 4 {
-        position_arg(ctx, 4)?
+    let first = if nargs >= 3 {
+        position_arg(ctx, 3, java::Null::Slot(java::CONCAT_FIRST))?
     } else {
-        length(ctx, table)
+        1
+    };
+    let last = if nargs >= 4 {
+        position_arg(ctx, 4, java::Null::Slot(java::CONCAT_LAST))?
+    } else {
+        length(ctx, table_of(table, java::TABLE_LEN)?)
     };
     let mut buffer = Vec::new();
     for index in first..=last {
+        let table = table_of(table, java::TABLE_RAWGET)?;
         if index > first {
             buffer.extend_from_slice(&separator);
         }
@@ -95,11 +118,17 @@ fn insert(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     if ctx.nargs() < 2 {
         return Err(Error::runtime("Not enough arguments"));
     }
-    let table = table_arg(ctx, 1)?;
+    // `TableLib.insert` reads the border before it looks at the argument count, so a nil table fails there
+    // whichever form it was called in (TableLib.java:208–220).
+    let table = table_of(table_arg(ctx, 1)?, java::TABLE_LEN)?;
+    let end = length(ctx, table) + 1;
     let (position, element) = if ctx.nargs() > 2 {
-        (position_arg(ctx, 2)?, ctx.arg(3))
+        (
+            position_arg(ctx, 2, java::Null::Result(java::RAW_TONUMBER))?,
+            ctx.arg(3),
+        )
     } else {
-        (length(ctx, table) + 1, ctx.arg(2))
+        (end, ctx.arg(2))
     };
     // TableLib.insert(KahluaThread, KahluaTable, int, Object) shifts with __index and
     // __newindex in play, and re-reads the border after the position was taken from it.
@@ -113,11 +142,13 @@ fn insert(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 }
 
 fn remove(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
-    let table = get_table(ctx)?;
+    // The border again, read before the argument count as `TableLib.remove` reads it.
+    let table = table_of(get_table(ctx)?, java::TABLE_LEN)?;
+    let end = length(ctx, table);
     let position = if ctx.nargs() > 1 {
-        position_arg(ctx, 2)?
+        position_arg(ctx, 2, java::Null::Result(java::RAW_TONUMBER))?
     } else {
-        length(ctx, table)
+        end
     };
     let removed = ctx.index(Value::Table(table), key(position))?;
     // The result stays on the stack, so the shifts below cannot collect it.
@@ -199,14 +230,16 @@ fn iterate(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 }
 
 fn isempty(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
-    let table = get_table(ctx)?;
+    // `isempty` and `wipe` are instance methods of `TableLib`, so their frames hold the table one slot higher
+    // than the static ones above.
+    let table = table_in_method(get_table(ctx)?, java::TABLE_IS_EMPTY)?;
     let empty = ctx.heap().table(table).is_empty();
     ctx.push(Value::Bool(empty))?;
     Ok(Ret::Values(1))
 }
 
 fn wipe(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
-    let table = get_table(ctx)?;
+    let table = table_in_method(get_table(ctx)?, java::TABLE_WIPE)?;
     let keys: Vec<Value> = ctx.heap().table(table).entries().map(|(key, _)| key).collect();
     for key in keys {
         ctx.heap().rawset(table, key, Value::Nil)?;
@@ -216,7 +249,10 @@ fn wipe(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Ctx, Error, Lua, Ret, TableRef, Value};
+    use crate::{
+        Ctx, Error, Lua, Ret, TableRef, Value,
+        java::{self, class},
+    };
 
     /// Calls `table.<name>`, as Lua code would.
     fn call(lua: &mut Lua, name: &str, args: &[Value]) -> Result<Vec<Value>, Error> {
@@ -509,10 +545,14 @@ mod tests {
         assert_eq!(failure(&mut lua, number(0.0)), "Index out of range: 0");
         assert_eq!(failure(&mut lua, number(-7.0)), "Index out of range: -7");
         // A failed cast names the array's own class, not the hash table's.
-        let error = lua.vm.cast_error(Value::Table(array), "java.lang.String");
+        let error = lua.vm.cast_error(Value::Table(array), class::STRING);
         assert_eq!(
             error.message.as_deref(),
-            Some("se.krka.kahlua.vm.KahluaArray cannot be cast to java.lang.String")
+            Some(
+                "class se.krka.kahlua.vm.KahluaArray cannot be cast to class java.lang.String \
+                 (se.krka.kahlua.vm.KahluaArray is in unnamed module of loader 'app'; java.lang.String is in \
+                 module java.base of loader 'bootstrap')"
+            )
         );
     }
 
@@ -612,15 +652,38 @@ mod tests {
     fn the_arguments_kahlua_rejects_fail_with_its_own_messages() {
         let mut lua = Lua::new_bare();
         let table = lua.heap_mut().new_table().unwrap();
-        for name in ["concat", "remove", "isempty", "wipe"] {
+        // What a real upstream Kahlua2 raises at each of these, run through its own stdlib on OpenJDK 27.
+        let double_to_table = java::cast(class::DOUBLE, class::KAHLUA_TABLE);
+        for (name, null) in [
+            (
+                "concat",
+                java::invoke(java::TABLE_LEN, java::Null::Slot(java::STATIC_TABLE)),
+            ),
+            (
+                "remove",
+                java::invoke(java::TABLE_LEN, java::Null::Slot(java::STATIC_TABLE)),
+            ),
+            (
+                "isempty",
+                java::invoke(java::TABLE_IS_EMPTY, java::Null::Slot(java::METHOD_TABLE)),
+            ),
+            (
+                "wipe",
+                java::invoke(java::TABLE_WIPE, java::Null::Slot(java::METHOD_TABLE)),
+            ),
+        ] {
             assert_eq!(failure(&mut lua, name, &[]), "expected table, got no arguments");
             assert_eq!(
                 failure(&mut lua, name, &[number(1.0)]),
-                "java.lang.Double cannot be cast to se.krka.kahlua.vm.KahluaTable",
+                double_to_table,
                 "{name} with a number"
             );
             // Java casts null without complaint and fails on the first call through it.
-            assert_eq!(failure(&mut lua, name, &[Value::Nil]), "null", "{name} with nil");
+            assert_eq!(
+                failure(&mut lua, name, &[Value::Nil]),
+                null.message.unwrap_or_default(),
+                "{name} with nil"
+            );
         }
         assert_eq!(failure(&mut lua, "insert", &[]), "Not enough arguments");
         assert_eq!(
@@ -629,7 +692,7 @@ mod tests {
         );
         assert_eq!(
             failure(&mut lua, "insert", &[number(1.0), number(1.0)]),
-            "java.lang.Double cannot be cast to se.krka.kahlua.vm.KahluaTable"
+            double_to_table
         );
         // rawTonumber returns null for a table, and Kahlua calls intValue on it.
         assert_eq!(
@@ -638,11 +701,15 @@ mod tests {
                 "insert",
                 &[Value::Table(table), Value::Table(table), number(1.0)]
             ),
-            "null"
+            java::invoke(java::INT_VALUE, java::Null::Result(java::RAW_TONUMBER))
+                .message
+                .unwrap_or_default()
         );
         assert_eq!(
             failure(&mut lua, "remove", &[Value::Table(table), Value::Bool(true)]),
-            "null"
+            java::invoke(java::INT_VALUE, java::Null::Result(java::RAW_TONUMBER))
+                .message
+                .unwrap_or_default()
         );
         assert_eq!(failure(&mut lua, "pairs", &[]), "Not enough arguments");
         assert_eq!(failure(&mut lua, "pairs", &[number(1.0)]), "Expected a table");

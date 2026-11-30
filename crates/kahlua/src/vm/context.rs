@@ -199,7 +199,7 @@ impl Ctx<'_> {
                     if matches!(result, Value::Nil | Value::Str(_)) {
                         return Ok(result);
                     }
-                    return Err(self.vm.cast_error(result, "java.lang.String"));
+                    return Err(self.vm.cast_error(result, crate::java::class::STRING));
                 }
                 self.vm.heap.java_string(value, true)
             }

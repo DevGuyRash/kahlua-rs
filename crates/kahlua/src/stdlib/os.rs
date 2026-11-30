@@ -6,7 +6,10 @@
 //! proleptic Gregorian calendar with a signed year, which is Java's own answer from the
 //! Gregorian cutover (1582-10-15) onwards.
 
-use crate::{Ctx, Error, Lua, NativeFn, Ret, TableRef, Value};
+use crate::{
+    Ctx, Error, Lua, NativeFn, Ret, TableRef, Value,
+    java::{self, class},
+};
 
 /// `OsLib.TIME_DIVIDEND` and its inverse, which Kahlua multiplies by rather than dividing.
 const TIME_DIVIDEND: f64 = 1000.0;
@@ -290,7 +293,8 @@ fn number_field(ctx: &Ctx<'_>, table: TableRef, name: &str, default: Option<i32>
     match (ctx.vm.named_rawget(table, name), default) {
         (Value::Number(number), _) => Ok(number as i32),
         (Value::Nil, Some(default)) => Ok(default),
-        (value, _) => Err(ctx.vm.cast_error(value, "java.lang.Double")),
+        (Value::Nil, None) => Err(java::from_double_null()),
+        (value, _) => Err(ctx.vm.cast_error(value, class::DOUBLE)),
     }
 }
 
@@ -321,7 +325,7 @@ fn time(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     } else {
         let value = ctx.require_arg(1, "time")?;
         let Value::Table(table) = value else {
-            return Err(ctx.vm.cast_error(value, "se.krka.kahlua.vm.KahluaTable"));
+            return Err(ctx.vm.cast_error(value, class::KAHLUA_TABLE));
         };
         date_from_table(ctx, table)?
     };
@@ -777,17 +781,20 @@ mod tests {
         assert_eq!(failure(&mut lua, "time", &[Value::Nil]), "missing argument #1to 'time'");
         assert_eq!(
             failure(&mut lua, "time", &[Value::Number(1.0)]),
-            "java.lang.Double cannot be cast to se.krka.kahlua.vm.KahluaTable"
+            java::cast(class::DOUBLE, class::KAHLUA_TABLE)
         );
-        // getDateFromTable reads year, month and day through a cast that a null fails.
+        // getDateFromTable reads year, month and day with fromDouble, which a missing field makes fail.
         let empty = lua.heap_mut().new_table().unwrap();
-        assert_eq!(failure(&mut lua, "time", &[Value::Table(empty)]), "null");
+        assert_eq!(
+            failure(&mut lua, "time", &[Value::Table(empty)]),
+            java::from_double_null().message.unwrap_or_default()
+        );
         let key = Value::Str(lua.heap_mut().intern("year").unwrap());
         let text = Value::Str(lua.heap_mut().intern("2008").unwrap());
         lua.heap_mut().rawset(empty, key, text).unwrap();
         assert_eq!(
             failure(&mut lua, "time", &[Value::Table(empty)]),
-            "java.lang.String cannot be cast to java.lang.Double",
+            java::cast(class::STRING, class::DOUBLE),
             "a numeric string is not a Double here"
         );
 
