@@ -1,13 +1,17 @@
 use std::{any::Any, mem::size_of};
 
 use crate::{
-    Error, FnRef, LuaStr, StrRef, Table, TableRef, UdRef, Value,
+    Error, ErrorKind, FnRef, LuaStr, StrRef, Table, TableRef, UdRef, Value,
     string::Interner,
     value::{CoRef, ProtoRef, UpRef},
     vm::{Coroutine, LoadedProto, LuaClosure, NativeClosure, UpValue},
 };
 
 pub const OUT_OF_MEMORY: &str = "not enough memory";
+
+pub(crate) fn out_of_memory() -> Error {
+    Error::of(ErrorKind::Memory, OUT_OF_MEMORY)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Handle {
@@ -156,6 +160,9 @@ pub(crate) struct Userdata {
     /// Kahlua gives a Java object the metatable registered for its class in `__classmetatables`, so two
     /// userdata of different classes have different metatables and a plain `new Object()` has none.
     pub metatable: Option<TableRef>,
+    /// Lua values the host keeps in this userdata. The collector traces them, so a host object may
+    /// hold tables, closures and strings without pinning each one.
+    pub slots: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -190,16 +197,21 @@ impl Heap {
     }
 
     pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), Error> {
-        let total = self
-            .bytes
-            .checked_add(bytes)
-            .ok_or_else(|| Error::runtime(OUT_OF_MEMORY))?;
+        let total = self.bytes.checked_add(bytes).ok_or_else(out_of_memory)?;
         if bytes > 0 && self.limit.is_some_and(|limit| total > limit) {
-            return Err(Error::runtime(OUT_OF_MEMORY));
+            return Err(out_of_memory());
         }
         self.bytes = total;
         self.allocated = self.allocated.saturating_add(bytes);
         Ok(())
+    }
+
+    /// Gives back a charge taken for a temporary buffer that has now been freed.
+    ///
+    /// A buffer whose size comes from Lua input is charged before it is built, so that a memory
+    /// limit bounds what the process really allocates and not only what the heap keeps.
+    pub(crate) fn release(&mut self, bytes: usize) {
+        self.bytes -= bytes;
     }
 
     pub fn intern(&mut self, text: &str) -> Result<StrRef, Error> {
@@ -266,9 +278,7 @@ impl Heap {
         value: T,
         metatable: TableRef,
     ) -> Result<UdRef, Error> {
-        let reference = self.new_userdata_with_size(value, 0)?;
-        self.userdata.get_mut(reference.into()).metatable = Some(metatable);
-        Ok(reference)
+        self.new_boxed_userdata(Box::new(value), size_of::<T>(), Some(metatable))
     }
 
     pub fn userdata_metatable(&self, reference: UdRef) -> Option<TableRef> {
@@ -277,19 +287,29 @@ impl Heap {
 
     /// Charge an additional allocation owned by the userdata payload.
     pub fn new_userdata_with_size<T: Any + Send>(&mut self, value: T, bytes: usize) -> Result<UdRef, Error> {
-        let bytes = bytes
-            .checked_add(size_of::<T>())
-            .ok_or_else(|| Error::runtime(OUT_OF_MEMORY))?;
+        let bytes = bytes.checked_add(size_of::<T>()).ok_or_else(out_of_memory)?;
+        self.new_boxed_userdata(Box::new(value), bytes, None)
+    }
+
+    /// A userdata over an already boxed payload, so a host can hand over a `Box<dyn Any + Send>`
+    /// together with the class metatable it answers to.
+    pub(crate) fn new_boxed_userdata(
+        &mut self,
+        value: Box<dyn Any + Send>,
+        bytes: usize,
+        metatable: Option<TableRef>,
+    ) -> Result<UdRef, Error> {
         let total = bytes
             .checked_add(size_of::<Slot<Userdata>>())
-            .ok_or_else(|| Error::runtime(OUT_OF_MEMORY))?;
+            .ok_or_else(out_of_memory)?;
         self.charge(total)?;
         Ok(self
             .userdata
             .insert(Userdata {
-                value: Box::new(value),
+                value,
                 bytes,
-                metatable: None,
+                metatable,
+                slots: Vec::new(),
             })
             .into())
     }
@@ -300,6 +320,25 @@ impl Heap {
 
     pub fn userdata_mut<T: Any>(&mut self, reference: UdRef) -> Option<&mut T> {
         self.userdata.get_mut(reference.into()).value.downcast_mut()
+    }
+
+    /// The Lua values this userdata holds. The collector traces them.
+    pub fn userdata_slots(&self, reference: UdRef) -> &[Value] {
+        &self.userdata.get(reference.into()).slots
+    }
+
+    pub fn set_userdata_slots(&mut self, reference: UdRef, slots: Vec<Value>) -> Result<(), Error> {
+        let held = size_of_val(self.userdata_slots(reference));
+        let wanted = size_of_val(slots.as_slice());
+        if wanted > held {
+            self.charge(wanted - held)?;
+        } else {
+            self.release(held - wanted);
+        }
+        let userdata = self.userdata.get_mut(reference.into());
+        userdata.bytes = userdata.bytes + wanted - held;
+        userdata.slots = slots;
+        Ok(())
     }
 
     arena_alloc!(new_proto, protos, LoadedProto, ProtoRef);

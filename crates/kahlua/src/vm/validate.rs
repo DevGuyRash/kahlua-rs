@@ -19,6 +19,9 @@ impl Vm {
     }
 
     pub(crate) fn load_proto(&mut self, proto: &Proto, chunk_name: &str, env: TableRef) -> Result<FnRef, Error> {
+        // Every function of a chunk carries the same `Prototype.name` in Kahlua, so a stack trace
+        // never mixes two names within one chunk.
+        let name: Option<std::sync::Arc<str>> = (!chunk_name.is_empty()).then(|| chunk_name.into());
         let mut seen = std::collections::HashMap::new();
         let mut pending = vec![(proto, 0)];
         let root = loop {
@@ -33,7 +36,7 @@ impl Vm {
             let (current, _) = pending.pop().unwrap();
             validate(current)?;
             let root = pending.is_empty();
-            let constants = current
+            let constants: std::sync::Arc<[Value]> = current
                 .constants
                 .iter()
                 .map(|constant| {
@@ -44,14 +47,11 @@ impl Vm {
                         Constant::String(units) => Value::Str(self.heap.intern_units(units)?),
                     })
                 })
-                .collect::<Result<Box<[_]>, Error>>()?;
+                .collect::<Result<Box<[_]>, Error>>()?
+                .into();
             let loaded = LoadedProto {
-                source: if root && !chunk_name.is_empty() {
-                    chunk_name.into()
-                } else {
-                    current.source.clone()
-                },
-                code: current.code.clone().into_boxed_slice(),
+                source: name.clone().unwrap_or_else(|| current.source.clone()),
+                code: current.code.clone().into(),
                 constants,
                 children: current
                     .protos
@@ -112,7 +112,11 @@ fn validate(proto: &Proto) -> Result<(), Error> {
             OP_NEWTABLE => reg(a),
             OP_SELF => reg(a + 1) && reg(b) && rk(c),
             OP_ADD..=OP_POW => reg(a) && rk(b) && rk(c),
-            OP_UNM | OP_NOT | OP_LEN => reg(a) && reg(b),
+            // `-nil`, `-true` and `-false` reach OP_UNM with a constant-addressed B, because the
+            // compiler forces a register only for a VK operand (parse.rs, `prefix`), exactly as
+            // Kahlua's fork does. KahluaThread still reads that B as a register.
+            OP_UNM => reg(a) && rk(b),
+            OP_NOT | OP_LEN => reg(a) && reg(b),
             OP_CONCAT => reg(a) && reg(c) && b <= c,
             OP_JMP | OP_FORPREP | OP_FORLOOP => {
                 targets.push(pc.checked_add_signed(sbx(i) as isize).ok_or_else(invalid)?);

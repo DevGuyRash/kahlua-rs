@@ -1,9 +1,13 @@
-use std::sync::{Arc, atomic::AtomicBool};
+use std::{
+    any::Any,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use crate::{
-    Clock, CoRef, Error, FnRef, Heap, NativeFn, Proto, TableRef, Value, ValueType,
+    Clock, CoRef, Error, ErrorKind, FnRef, Heap, NativeFn, Proto, TableRef, UdRef, Value, ValueType,
     heap::OUT_OF_MEMORY,
-    vm::{Coroutine, NativeClosure, NativeCode, Vm},
+    output::Output,
+    vm::{Coroutine, Name, NativeClosure, NativeCode, Vm},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,6 +38,11 @@ impl Lua {
             .expect("new heap has no memory limit");
         let oom = Value::Str(heap.intern(OUT_OF_MEMORY).expect("new heap has no memory limit"));
         let empty = Value::Str(heap.intern("").expect("new heap has no memory limit"));
+        let names = Name::ALL
+            .iter()
+            .map(|name| heap.intern(name.text()))
+            .collect::<Result<Box<[_]>, Error>>()
+            .expect("new heap has no memory limit");
         let mut lua = Self {
             vm: Vm {
                 heap,
@@ -44,6 +53,7 @@ impl Lua {
                 oom,
                 empty,
                 metatables: [None; 8],
+                names,
                 pins: Default::default(),
                 stress: false,
                 collect_requested: false,
@@ -51,8 +61,10 @@ impl Lua {
                 instruction_limit: None,
                 remaining: u64::MAX,
                 native_depth: 0,
+                pending_args: Vec::new(),
                 bytecode_loader: None,
                 clock: Clock::Real,
+                output: Output::default(),
             },
             next_pin: 0,
         };
@@ -106,7 +118,7 @@ impl Lua {
         match kahlua_compiler::compile(source, chunk_name) {
             Ok(proto) => self.load_proto(proto, chunk_name),
             Err(compile) => {
-                let mut error = Error::runtime(compile.into_message());
+                let mut error = Error::of(ErrorKind::Syntax, compile.into_message());
                 self.vm.finalize_error(&mut error);
                 Err(error)
             }
@@ -155,6 +167,67 @@ impl Lua {
         let env = self.globals();
         let key = Value::Str(self.heap_mut().intern(name)?);
         self.heap_mut().rawset(env, key, value)
+    }
+
+    pub fn remove_global(&mut self, name: &str) -> Result<(), Error> {
+        let env = self.globals();
+        // A name that was never interned was never a key.
+        match self.heap().find_string(name) {
+            Some(key) => self.heap_mut().rawset(env, Value::Str(key), Value::Nil),
+            None => Ok(()),
+        }
+    }
+
+    pub fn create_table(&mut self) -> Result<TableRef, Error> {
+        self.heap_mut().new_table()
+    }
+
+    pub fn create_function(&mut self, name: &str, function: NativeFn) -> Result<FnRef, Error> {
+        self.create_closure(name, function, &[])
+    }
+
+    /// A native function with upvalues, for state such as an iterator's cursor. The collector traces
+    /// the upvalues, so they need no pin.
+    pub fn create_closure(&mut self, name: &str, function: NativeFn, upvalues: &[Value]) -> Result<FnRef, Error> {
+        self.vm.heap.new_native(NativeClosure {
+            code: NativeCode::Host(function),
+            name: name.into(),
+            upvalues: upvalues.into(),
+        })
+    }
+
+    /// A metatable for host objects of one class, keyed by `name` in the environment's
+    /// `__classmetatables` as Kahlua keys it by Java class. `__index` points at the metatable, so
+    /// the methods are reached as `object:method()`.
+    pub fn register_class(&mut self, name: &str, methods: &[(&str, NativeFn)]) -> Result<TableRef, Error> {
+        let metatable = self.create_table()?;
+        let index = Value::Str(self.vm.name(Name::Index));
+        self.heap_mut().rawset(metatable, index, Value::Table(metatable))?;
+        for &(key, function) in methods {
+            let qualified = format!("{name}:{key}");
+            self.register_in(metatable, key, &qualified, function)?;
+        }
+        let classes = self.vm.class_metatables()?;
+        let key = Value::Str(self.heap_mut().intern(name)?);
+        self.heap_mut().rawset(classes, key, Value::Table(metatable))?;
+        Ok(metatable)
+    }
+
+    /// A host object carrying the metatable `register_class(class, ..)` registered, which is how
+    /// every userdata of a class gets its metatable.
+    ///
+    /// Only the box itself is charged against the memory limit. A host that wants its payload
+    /// counted reports the size through [`Heap::new_userdata_with_metatable`] instead.
+    pub fn create_userdata(&mut self, class: &str, value: Box<dyn Any + Send>) -> Result<UdRef, Error> {
+        let classes = self.vm.class_metatables()?;
+        let key = Value::Str(self.heap_mut().intern(class)?);
+        let metatable = match self.heap().rawget(classes, key) {
+            Value::Table(metatable) => Some(metatable),
+            _ => None,
+        };
+        self.vm
+            .heap
+            .new_boxed_userdata(value, size_of::<Box<dyn Any + Send>>(), metatable)
     }
 
     pub fn register(&mut self, name: &str, function: NativeFn) -> Result<FnRef, Error> {
@@ -210,8 +283,27 @@ impl Lua {
         self.vm.instruction_limit = limit.into();
     }
 
-    pub fn interrupt_flag(&self) -> Arc<AtomicBool> {
+    /// The flag the VM checks at backward jumps and calls. Raising it stops the program with an
+    /// [`ErrorKind::Interrupt`] error; the host may raise it from another thread.
+    pub fn interrupt_handle(&self) -> Arc<AtomicBool> {
         self.vm.interrupt.clone()
+    }
+
+    pub fn memory_used(&self) -> usize {
+        self.vm.heap.memory_used()
+    }
+
+    /// Sends `print` and the runtime's own error output to `sink` instead of stdout.
+    ///
+    /// The sink receives one whole line at a time, without the newline. The runtime never parses
+    /// what scripts print.
+    pub fn set_output(&mut self, sink: Box<dyn FnMut(&str) + Send>) {
+        self.vm.output = Output::Sink(sink);
+    }
+
+    /// Writes one line to the state's output, as `print` does.
+    pub fn write_output(&mut self, text: &str) {
+        self.vm.output.write_line(text);
     }
 
     pub fn gc_collect(&mut self) {

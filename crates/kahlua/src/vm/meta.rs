@@ -2,15 +2,65 @@ use kahlua_compiler::opcode::*;
 
 use super::{
     ReturnTo, Vm,
-    execute::{Args, CallStyle},
+    execute::{Args, CallStyle, Flow},
 };
 use kahlua_java::{double_to_string, number_to_string, strict, tonumber};
 
 use crate::{Error, StrRef, TableRef, Value, ValueType};
 
+/// An upper bound on the UTF-16 units a number prints as: Java's longest `Double.toString` output
+/// is `-1.2345678901234567E-308`, 24 units, and Kahlua's long form is shorter still.
+const MAX_NUMBER_UNITS: usize = 32;
+
 const MAX_INDEX_RECURSION: usize = 100;
 
-pub(super) enum Lookup {
+macro_rules! names {
+    ($($variant:ident => $text:literal),+ $(,)?) => {
+        /// The keys the VM itself looks up. The state interns them once and holds them, so a
+        /// metamethod lookup costs a metatable read and one raw get, not a hash and a probe.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub(crate) enum Name {
+            $($variant),+
+        }
+
+        impl Name {
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            pub(crate) const fn text(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+        }
+    };
+}
+
+names! {
+    Index => "__index",
+    NewIndex => "__newindex",
+    Call => "__call",
+    Add => "__add",
+    Sub => "__sub",
+    Mul => "__mul",
+    Div => "__div",
+    Mod => "__mod",
+    Pow => "__pow",
+    Unm => "__unm",
+    Concat => "__concat",
+    Len => "__len",
+    Eq => "__eq",
+    Lt => "__lt",
+    Le => "__le",
+    ToString => "__tostring",
+    Metatable => "__metatable",
+    ClassMetatables => "__classmetatables",
+}
+
+/// The metamethod of each opcode in `OP_ADD..=OP_POW`, and of each in `OP_EQ..=OP_LE`.
+const ARITHMETIC: [Name; 6] = [Name::Add, Name::Sub, Name::Mul, Name::Div, Name::Mod, Name::Pow];
+const COMPARISON: [Name; 3] = [Name::Eq, Name::Lt, Name::Le];
+
+pub(crate) enum Lookup {
     Value(Value),
     Call(Value),
 }
@@ -29,13 +79,29 @@ impl Vm {
         }
     }
 
+    /// The environment's `__classmetatables`, made on demand as `KahluaUtil.getClassMetatables` does.
+    pub(crate) fn class_metatables(&mut self) -> Result<TableRef, Error> {
+        let env = self.environment();
+        let key = Value::Str(self.name(Name::ClassMetatables));
+        if let Value::Table(table) = self.heap.rawget(env, key) {
+            return Ok(table);
+        }
+        let table = self.heap.new_table()?;
+        self.heap.rawset(env, key, Value::Table(table))?;
+        Ok(table)
+    }
+
     pub(crate) fn set_type_metatable(&mut self, kind: ValueType, table: Option<TableRef>) {
         self.metatables[kind as usize] = table;
     }
 
-    pub(crate) fn meta(&self, value: Value, name: &str) -> Value {
+    pub(crate) fn name(&self, name: Name) -> crate::StrRef {
+        self.names[name as usize]
+    }
+
+    pub(crate) fn meta(&self, value: Value, name: Name) -> Value {
         self.metatable(value)
-            .map_or(Value::Nil, |table| self.named_rawget(table, name))
+            .map_or(Value::Nil, |table| self.heap.rawget(table, Value::Str(self.name(name))))
     }
 
     pub(crate) fn named_rawget(&self, table: TableRef, name: &str) -> Value {
@@ -44,7 +110,7 @@ impl Vm {
             .map_or(Value::Nil, |name| self.heap.rawget(table, Value::Str(name)))
     }
 
-    fn binary_meta(&self, lhs: Value, rhs: Value, name: &str) -> Value {
+    fn binary_meta(&self, lhs: Value, rhs: Value, name: Name) -> Value {
         let first = self.meta(lhs, name);
         if first.is_nil() { self.meta(rhs, name) } else { first }
     }
@@ -58,7 +124,7 @@ impl Vm {
                     return Ok(Lookup::Value(value));
                 }
             }
-            match self.meta(current, "__index") {
+            match self.meta(current, Name::Index) {
                 Value::Nil if matches!(current, Value::Table(_)) => return Ok(Lookup::Value(Value::Nil)),
                 Value::Nil => {
                     return Err(Error::runtime(format!(
@@ -76,7 +142,7 @@ impl Vm {
     pub(super) fn find_newindex(&mut self, object: Value, key: Value, value: Value) -> Result<Option<Value>, Error> {
         let mut current = object;
         for _ in 0..MAX_INDEX_RECURSION {
-            let meta = self.meta(current, "__newindex");
+            let meta = self.meta(current, Name::NewIndex);
             if let Value::Table(table) = current {
                 if meta.is_nil() || !self.heap.rawget(table, key).is_nil() {
                     self.heap.rawset(table, key, value)?;
@@ -90,23 +156,6 @@ impl Vm {
             }
         }
         Err(Error::runtime("loop in settable"))
-    }
-
-    pub(super) fn get_index(&mut self, object: Value, key: Value, dest: usize) -> Result<(), Error> {
-        match self.find_index(object, key)? {
-            Lookup::Value(value) => {
-                self.set(dest, value);
-                Ok(())
-            }
-            Lookup::Call(fun) => self.meta_call(fun, [object, key, Value::Nil], ReturnTo::One(dest)),
-        }
-    }
-
-    pub(super) fn set_index(&mut self, object: Value, key: Value, value: Value) -> Result<(), Error> {
-        if let Some(fun) = self.find_newindex(object, key, value)? {
-            self.meta_call(fun, [object, key, value], ReturnTo::Discard)?;
-        }
-        Ok(())
     }
 
     pub(super) fn meta_call(&mut self, fun: Value, args: [Value; 3], to: ReturnTo) -> Result<(), Error> {
@@ -136,34 +185,42 @@ impl Vm {
         }
     }
 
-    pub(super) fn arithmetic(&mut self, opcode: u32, lhs: Value, rhs: Value, dest: usize) -> Result<(), Error> {
-        if let (Some(x), Some(y)) = (self.raw_number(lhs), self.raw_number(rhs)) {
-            let value = match opcode {
-                OP_ADD => x + y,
-                OP_SUB => x - y,
-                OP_MUL => x * y,
-                OP_DIV => x / y,
-                OP_MOD if y == 0.0 => f64::NAN,
-                OP_MOD => x - f64::from((x / y) as i32) * y,
-                // `Platform.pow` is `Math.pow`, which is not Rust's `powf`: it differs in the last bit, and
-                // it answers NaN for a magnitude of one raised to an infinity.
-                OP_POW => strict::pow(x, y),
-                _ => unreachable!(),
-            };
-            self.set(dest, Value::Number(value));
-        } else {
-            let name = ["__add", "__sub", "__mul", "__div", "__mod", "__pow"][(opcode - OP_ADD) as usize];
-            let fun = self.binary_meta(lhs, rhs, name);
-            if fun.is_nil() {
-                return Err(Error::runtime(format!("{name} not defined for operands")));
-            }
-            self.meta_call(fun, [lhs, rhs, Value::Nil], ReturnTo::One(dest))?;
+    /// KahluaThread.java:1013–1061. The interpreter loop runs this inline when both operands are
+    /// already numbers, which is the common case.
+    pub(super) fn raw_arithmetic(opcode: u32, x: f64, y: f64) -> f64 {
+        match opcode {
+            OP_ADD => x + y,
+            OP_SUB => x - y,
+            OP_MUL => x * y,
+            OP_DIV => x / y,
+            OP_MOD if y == 0.0 => f64::NAN,
+            OP_MOD => x - f64::from((x / y) as i32) * y,
+            // `Platform.pow` is `Math.pow`, which is not Rust's `powf`: it differs in the last bit,
+            // and it answers NaN for a magnitude of one raised to an infinity.
+            OP_POW => strict::pow(x, y),
+            _ => unreachable!("only OP_ADD..=OP_POW reach arithmetic"),
         }
-        Ok(())
     }
 
-    pub(super) fn compare(&mut self, opcode: u32, mut lhs: Value, mut rhs: Value, skip_if: bool) -> Result<(), Error> {
-        let comparison = match (lhs, rhs) {
+    /// Arithmetic on operands that are not both numbers: Kahlua's string coercion, else the
+    /// metamethod.
+    pub(super) fn arithmetic(&mut self, opcode: u32, lhs: Value, rhs: Value, dest: usize) -> Result<Flow, Error> {
+        if let (Some(x), Some(y)) = (self.raw_number(lhs), self.raw_number(rhs)) {
+            self.set(dest, Value::Number(Self::raw_arithmetic(opcode, x, y)));
+            return Ok(Flow::Same);
+        }
+        let name = ARITHMETIC[(opcode - OP_ADD) as usize];
+        let fun = self.binary_meta(lhs, rhs, name);
+        if fun.is_nil() {
+            return Err(Error::runtime(format!("{} not defined for operands", name.text())));
+        }
+        self.meta_call(fun, [lhs, rhs, Value::Nil], ReturnTo::One(dest))?;
+        Ok(Flow::Frame)
+    }
+
+    /// The comparison when no metamethod is needed, or `None` when one is.
+    pub(super) fn raw_compare(&self, opcode: u32, lhs: Value, rhs: Value) -> Option<bool> {
+        match (lhs, rhs) {
             (Value::Number(x), Value::Number(y)) => Some(match opcode {
                 OP_EQ => x == y,
                 OP_LT => x < y,
@@ -177,34 +234,37 @@ impl Vm {
             }),
             _ if opcode == OP_EQ && lhs == rhs => Some(true),
             _ => None,
-        };
-
-        if let Some(result) = comparison {
-            if result == skip_if {
-                self.advance(1);
-            }
-            return Ok(());
         }
+    }
 
-        let name = ["__eq", "__lt", "__le"][(opcode - OP_EQ) as usize];
+    /// A comparison through a metamethod. `None` means a frame was pushed and `deliver` will decide;
+    /// `Some` is the result of the one case Kahlua settles without calling: a missing `__eq`.
+    pub(super) fn compare_meta(
+        &mut self,
+        opcode: u32,
+        mut lhs: Value,
+        mut rhs: Value,
+        skip_if: bool,
+    ) -> Result<Option<bool>, Error> {
+        let name = COMPARISON[(opcode - OP_EQ) as usize];
         let mut fun = self.comparison_meta(lhs, rhs, name);
         let mut invert = false;
         if fun.is_nil() && opcode == OP_LE {
-            fun = self.comparison_meta(lhs, rhs, "__lt");
+            fun = self.comparison_meta(lhs, rhs, Name::Lt);
             std::mem::swap(&mut lhs, &mut rhs);
             invert = true;
         }
         if !fun.is_nil() {
             self.meta_call(fun, [lhs, rhs, Value::Nil], ReturnTo::Compare { invert, skip_if })?;
-        } else if opcode != OP_EQ {
-            return Err(Error::runtime(format!("{name} not defined for operand")));
-        } else if !skip_if {
-            self.advance(1);
+            return Ok(None);
         }
-        Ok(())
+        if opcode != OP_EQ {
+            return Err(Error::runtime(format!("{} not defined for operand", name.text())));
+        }
+        Ok(Some(false))
     }
 
-    fn comparison_meta(&self, lhs: Value, rhs: Value, name: &str) -> Value {
+    fn comparison_meta(&self, lhs: Value, rhs: Value, name: Name) -> Value {
         let left = self.meta(lhs, name);
         if left == self.meta(rhs, name) { left } else { Value::Nil }
     }
@@ -215,29 +275,29 @@ impl Vm {
         first: usize,
         mut next: usize,
         mut result: Value,
-    ) -> Result<(), Error> {
+    ) -> Result<Flow, Error> {
         if next > first && Self::raw_concat(result) {
             let upper = next;
             while next > first && Self::raw_concat(self.get(next - 1)) {
                 next -= 1;
             }
             if next < upper {
-                let mut units = Vec::new();
-                for value in self.active().stack[next..upper].iter().copied().chain([result]) {
-                    match value {
-                        Value::Str(s) => units.extend(self.heap.string(s).units()),
-                        Value::Number(n) => units.extend(number_to_string(n).encode_utf16()),
-                        _ => unreachable!(),
-                    }
-                }
-                result = Value::Str(self.heap.intern_units(&units)?);
+                // The join buffer is real allocation sized by Lua input, so a memory limit has to
+                // bound it before it is built: under a limit L, `s = s .. s` with `#s` near L/2
+                // would otherwise build about 2L bytes of uncharged scratch before failing.
+                let bytes = self.join_bytes(next, upper, result);
+                self.heap.charge(bytes)?;
+                let joined = self.join(next, upper, result, bytes / size_of::<u16>());
+                self.heap.release(bytes);
+                result = Value::Str(joined?);
             }
         }
         if next == first {
             self.set(dest, result);
+            return Ok(Flow::Same);
         } else {
             let left = self.get(next - 1);
-            let fun = self.binary_meta(left, result, "__concat");
+            let fun = self.binary_meta(left, result, Name::Concat);
             if fun.is_nil() {
                 return Err(Error::runtime(format!(
                     "__concat not defined for operands: {} and {}",
@@ -255,11 +315,38 @@ impl Vm {
                 },
             )?;
         }
-        Ok(())
+        Ok(Flow::Frame)
     }
 
     fn raw_concat(value: Value) -> bool {
         matches!(value, Value::Str(_) | Value::Number(_))
+    }
+
+    /// An upper bound, in bytes, on the buffer [`Self::join`] will build.
+    fn join_bytes(&self, next: usize, upper: usize, result: Value) -> usize {
+        self.active().stack[next..upper]
+            .iter()
+            .copied()
+            .chain([result])
+            .map(|value| match value {
+                Value::Str(string) => self.heap.string(string).len(),
+                _ => MAX_NUMBER_UNITS,
+            })
+            .sum::<usize>()
+            * size_of::<u16>()
+    }
+
+    /// Folds a run of strings and numbers into one interned string, as Kahlua's `StringBuffer` does.
+    fn join(&mut self, next: usize, upper: usize, result: Value, units: usize) -> Result<crate::StrRef, Error> {
+        let mut buffer = Vec::with_capacity(units);
+        for value in self.active().stack[next..upper].iter().copied().chain([result]) {
+            match value {
+                Value::Str(string) => buffer.extend(self.heap.string(string).units()),
+                Value::Number(number) => buffer.extend(number_to_string(number).encode_utf16()),
+                _ => unreachable!("only strings and numbers fold without a metamethod"),
+            }
+        }
+        self.heap.intern_units(&buffer)
     }
 
     pub(crate) fn java_string(&self, value: Value, lua_nil: bool) -> String {

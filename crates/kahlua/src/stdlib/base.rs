@@ -1,4 +1,7 @@
-use crate::{Ctx, Error, Lua, NativeFn, Ret, Value, vm::NativeCode};
+use crate::{
+    Ctx, Error, Lua, NativeFn, Ret, Value,
+    vm::{Name, NativeCode},
+};
 
 pub fn register(lua: &mut Lua) -> Result<(), Error> {
     let functions: &[(&str, NativeFn)] = &[
@@ -52,7 +55,7 @@ fn print(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         let value = ctx.call_meta(fun, [ctx.arg(n), Value::Nil, Value::Nil])?;
         line.push_str(&ctx.vm.java_string(value, false));
     }
-    println!("{line}");
+    ctx.vm.output.write_line(&line);
     Ok(Ret::Values(0))
 }
 
@@ -120,7 +123,7 @@ fn tonumber(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 fn getmetatable(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     require_count(ctx, 1)?;
     let value = ctx.arg(1);
-    let protected = ctx.vm.meta(value, "__metatable");
+    let protected = ctx.vm.meta(value, Name::Metatable);
     let meta = if protected.is_nil() {
         ctx.vm.metatable(value).map_or(Value::Nil, Value::Table)
     } else {
@@ -141,7 +144,7 @@ fn setmetatable(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         return Err(Error::runtime("Expected table, got nil"));
     }
     if let Some(old_meta) = ctx.vm.metatable(object) {
-        let key = Value::Str(ctx.heap().intern("__metatable")?);
+        let key = Value::Str(ctx.vm.name(Name::Metatable));
         if !ctx.index(Value::Table(old_meta), key)?.is_nil() {
             return Err(Error::runtime("cannot change a protected metatable"));
         }
@@ -159,7 +162,9 @@ fn error(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     }
     let mut error = Error::raised(ctx.arg(1));
     // BaseLib.java:282–289 treats the second argument as a trace prefix, even when it is a number.
-    error.trace_prefix = ctx.vm.raw_string(ctx.arg(2))?;
+    if let Some(prefix) = ctx.vm.raw_string(ctx.arg(2))? {
+        error.trace_prefix = Some(ctx.heap().string(prefix).units().collect());
+    }
     Err(error)
 }
 

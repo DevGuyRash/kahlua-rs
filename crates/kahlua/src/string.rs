@@ -58,10 +58,17 @@ impl LuaStr {
         units.len() * if units.iter().all(|&unit| unit < 256) { 1 } else { 2 }
     }
 
+    /// FNV-1a over the units, then a final mix.
+    ///
+    /// The interner masks the hash down to its table size, and FNV's low bits depend only on the low
+    /// bits of each unit. Without the mix, strings that differ only in the high byte of a unit, as
+    /// UTF-16 text does, all land in one slot and degrade linear probing to a scan.
     pub(crate) fn hash(units: impl Iterator<Item = u16>) -> u64 {
-        units.fold(0xcbf2_9ce4_8422_2325, |hash, unit| {
+        let hash = units.fold(0xcbf2_9ce4_8422_2325, |hash, unit| {
             (hash ^ u64::from(unit)).wrapping_mul(0x100_0000_01b3)
-        })
+        });
+        let hash = (hash ^ (hash >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+        hash ^ (hash >> 33)
     }
 }
 
@@ -140,6 +147,17 @@ mod tests {
         assert_eq!(heap.string(surrogate).len(), 1);
         assert_eq!(heap.string(surrogate).to_utf8_lossy(), "�");
         assert_ne!(surrogate, heap.intern("�").unwrap());
+    }
+
+    #[test]
+    fn the_hash_spreads_the_bits_the_interner_masks_with() {
+        // 256 one-unit strings differing only in the high byte. Over 256 slots, the birthday
+        // problem puts about 162 of them in distinct slots; FNV without a final mix puts all 256
+        // in one, because its low bits never see the high byte.
+        let slots: std::collections::HashSet<u64> = (0..256u16)
+            .map(|high| LuaStr::hash([0x0041 | (high << 8)].into_iter()) & 0xff)
+            .collect();
+        assert!(slots.len() > 128, "only {} of 256 low bytes differ", slots.len());
     }
 
     #[test]

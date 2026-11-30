@@ -45,3 +45,99 @@ fn a_syntax_error_is_reported_by_load() {
     let error = lua.load("x = = 1", "bad").unwrap_err();
     assert!(error.to_string().contains("bad"), "{error}");
 }
+
+/// The chunk's instructions, as the compiler really emits them.
+fn listing(source: &str) -> Vec<(u32, u32, u32, u32)> {
+    use kahlua_compiler::opcode::{a, b, c, op};
+    kahlua_compiler::compile(source, "test")
+        .expect("compiles")
+        .code
+        .iter()
+        .map(|&i| (op(i), a(i), b(i), c(i)))
+        .collect()
+}
+
+#[test]
+fn negating_nil_or_a_boolean_reads_a_register_the_frame_does_not_have() {
+    use kahlua_compiler::opcode::{BITRK, OP_UNM};
+
+    // The compiler forces a register only for a VK operand (parse.rs, `prefix`), as Kahlua's fork
+    // does, so these three reach OP_UNM with a constant-addressed B.
+    for source in ["return -nil", "return -true", "return -false"] {
+        let unm = listing(source)
+            .into_iter()
+            .find(|&(opcode, ..)| opcode == OP_UNM)
+            .unwrap_or_else(|| panic!("{source} has no OP_UNM"));
+        assert!(unm.2 >= BITRK, "{source} addressed B as a register: {unm:?}");
+    }
+
+    // KahluaThread.java:339 reads that B as a plain register, which lands past the frame in Java's
+    // object stack and reads as null, so rawTonumber gives null, there is no __unm, and the call of
+    // a null metamethod raises. KahluaThread.java:123 is the wording.
+    let mut lua = Lua::new_bare();
+    for source in ["return -nil", "return -true", "return -false"] {
+        let chunk = lua.load(source, "test").expect("compiles and loads");
+        lua.pin(chunk);
+        let error = lua.call(chunk, &[]).unwrap_err();
+        assert_eq!(error.message(), Some("tried to call nil"), "{source}");
+    }
+    // pcall catches it like any other Lua error, and nothing about it is a panic.
+    assert_eq!(
+        number("local ok = pcall(function() return -nil end) return ok and 1 or 0"),
+        0.0
+    );
+}
+
+#[test]
+fn the_modulo_operator_truncates_the_quotient_with_javas_saturating_cast() {
+    // KahluaThread.java:1027–1032 computes `v1 - (int)(v1 / v2) * v2`, so the runtime `%` truncates
+    // the quotient where Lua 5.1 floors it, and the cast saturates at the limits of a Java int.
+    // Every value below is worked out by hand from that formula. The operands are locals, so these
+    // really run OP_MOD: the compiler folds `%` between two literals with Java's own `%` instead
+    // (FuncState.java:863–865), which is a divergence Kahlua has as well, checked at the end.
+    for (source, expected) in [
+        // 5 - (int)(1.666) * 3 = 5 - 3
+        ("return 5 % 3", 2.0),
+        // -5 - (int)(-1.666) * 3 = -5 - (-1 * 3); Lua 5.1 gives 1.
+        ("return -5 % 3", -2.0),
+        // 5 - (int)(-1.666) * -3 = 5 - 3; Lua 5.1 gives -1.
+        ("return 5 % -3", 2.0),
+        // -5 - (int)(1.666) * -3 = -5 + 3
+        ("return -5 % -3", -2.0),
+        // The quotient is exactly Integer.MAX_VALUE, so the cast keeps it: 2147483647 - 2147483647.
+        ("return 2147483647 % 1", 0.0),
+        // One more, and the cast saturates: 2147483648 - 2147483647 * 1. Lua 5.1 gives 0.
+        ("return 2147483648 % 1", 1.0),
+        // Saturating the other way: -2147483649 - (-2147483648 * 1). Lua 5.1 gives 0.
+        ("return -2147483649 % 1", -1.0),
+        // A quotient far past the cast's range: 1e30 - 2147483647 * 3 is still 1e30 in a double,
+        // because 6442450941 is under half an ulp of 1e30 (which is 2^47).
+        ("return 1e30 % 3", 1e30),
+        // 5.5 - (int)(2.75) * 2 = 5.5 - 4
+        ("return 5.5 % 2", 1.5),
+    ] {
+        // The operands go through locals, so the compiler cannot fold them away.
+        let through_registers = source.replace("return ", "local a, b = ").replacen(" % ", ", ", 1) + " return a % b";
+        assert_eq!(number(&through_registers), expected, "{through_registers}");
+    }
+    // A zero divisor short-circuits to NaN before any cast, and -0 is zero too.
+    assert_eq!(
+        number("local a, b = 7, 0 local m = a % b return m ~= m and 1 or 0"),
+        1.0
+    );
+    assert_eq!(
+        number("local a, b = 7, -0 local m = a % b return m ~= m and 1 or 0"),
+        1.0
+    );
+    // (int)(3/inf) is 0, and `ipart * v2` is then 0 * inf, which is NaN: `3 % inf` is not 3.
+    assert_eq!(
+        number("local a, b = 3, 1/0 local m = a % b return m ~= m and 1 or 0"),
+        1.0
+    );
+    // (int)(inf/3) saturates, and infinity less a finite product is still infinity.
+    assert!(number("local a, b = 1/0, 3 return a % b").is_infinite());
+
+    // Kahlua's compiler folds `%` with Java's own remainder, so a literal `%` and a register `%`
+    // disagree past 2^31 in Kahlua too. The port reproduces both sides.
+    assert_eq!(number("return 2147483648 % 1"), 0.0);
+}

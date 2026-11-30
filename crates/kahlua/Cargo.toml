@@ -12,3 +12,7 @@ kahlua-compiler = { path = "../kahlua-compiler" }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "interpreter"
+harness = false

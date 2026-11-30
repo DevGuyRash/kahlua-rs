@@ -4,17 +4,18 @@ mod meta;
 mod validate;
 
 use std::{
-    collections::BTreeMap,
     mem::size_of,
     sync::{Arc, atomic::AtomicBool},
 };
 
 use crate::{
-    Clock, Error, FnRef, Heap, TableRef, Value,
+    Clock, Error, ErrorKind, FnRef, Heap, TableRef, Value,
+    output::Output,
     value::{CoRef, ProtoRef, UpRef},
 };
 
 pub use context::Ctx;
+pub(crate) use meta::Name;
 
 pub type NativeFn = fn(&mut Ctx<'_>) -> Result<Ret, Error>;
 
@@ -45,8 +46,10 @@ impl NativeClosure {
 
 pub(crate) struct LoadedProto {
     pub source: Arc<str>,
-    pub code: Box<[u32]>,
-    pub constants: Box<[Value]>,
+    /// Shared so the interpreter loop can hold the code and constants of the frame it is running
+    /// without borrowing the heap for the whole frame.
+    pub code: Arc<[u32]>,
+    pub constants: Arc<[Value]>,
     pub children: Box<[ProtoRef]>,
     pub lines: Box<[u32]>,
     pub params: usize,
@@ -122,7 +125,10 @@ pub(crate) struct Coroutine {
     pub entry: Option<FnRef>,
     pub stack: Vec<Value>,
     pub frames: Vec<Frame>,
-    pub open: BTreeMap<usize, UpRef>,
+    /// The upvalues still pointing into this coroutine's stack, by ascending stack index, as
+    /// Kahlua's `Coroutine.liveUpvalues` vector is. Captures arrive in ascending order and
+    /// closes pop from the end, so both ends are the cheap end.
+    pub open: Vec<(usize, UpRef)>,
     suspended: Option<ReturnTo>,
 }
 
@@ -134,7 +140,7 @@ impl Coroutine {
             parent: None,
             stack: Vec::new(),
             frames: Vec::new(),
-            open: BTreeMap::new(),
+            open: Vec::new(),
             suspended: None,
         }
     }
@@ -166,6 +172,8 @@ pub(crate) struct Vm {
     pub globals: TableRef,
     pub registry: TableRef,
     pub metatables: [Option<TableRef>; 8],
+    /// The keys the VM looks up, interned once. Indexed by [`Name`].
+    pub names: Box<[crate::StrRef]>,
     pub main: CoRef,
     pub current: CoRef,
     pub pins: std::collections::HashMap<u64, Value>,
@@ -178,7 +186,12 @@ pub(crate) struct Vm {
     pub instruction_limit: Option<u64>,
     pub(crate) remaining: u64,
     pub(crate) native_depth: usize,
+    /// The arguments of the native-to-Lua calls now in flight. `push_call` keeps only the parameters
+    /// the callee declares and truncates the rest, so without this root an argument a callee does
+    /// not declare would be reachable only from a Rust local while the call runs.
+    pub(crate) pending_args: Vec<Value>,
     pub clock: Clock,
+    pub output: Output,
 }
 
 impl Vm {
@@ -198,9 +211,17 @@ impl Vm {
         *self.active().frames.last().expect("executing coroutine has a frame")
     }
 
+    fn frame_kind(&self) -> FrameKind {
+        self.active()
+            .frames
+            .last()
+            .expect("executing coroutine has a frame")
+            .kind
+    }
+
     fn stack_resize(&mut self, len: usize) -> Result<(), Error> {
         if len > MAX_STACK {
-            return Err(Error::runtime("Stack overflow"));
+            return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
         }
         let old_len = self.active().stack.len();
         self.heap.charge(len.saturating_sub(old_len) * size_of::<Value>())?;
@@ -223,25 +244,26 @@ impl Vm {
     }
 
     fn close_upvalues(&mut self, base: usize) {
-        while let Some((&index, &reference)) = self.active().open.last_key_value() {
+        while let Some(&(index, reference)) = self.active().open.last() {
             if index < base {
                 break;
             }
             let value = self.active().stack[index];
             *self.heap.upvalues.get_mut(reference.into()) = UpValue::Closed(value);
-            self.active_mut().open.pop_last();
+            self.active_mut().open.pop();
             self.heap.bytes -= OPEN_UPVALUE_BYTES;
         }
     }
 
     fn capture(&mut self, index: usize) -> Result<UpRef, Error> {
-        if let Some(&reference) = self.active().open.get(&index) {
-            return Ok(reference);
-        }
+        let at = match self.active().open.binary_search_by_key(&index, |&(at, _)| at) {
+            Ok(found) => return Ok(self.active().open[found].1),
+            Err(at) => at,
+        };
         self.heap.charge(OPEN_UPVALUE_BYTES)?;
         match self.heap.new_upvalue(UpValue::Open(self.current, index), 0) {
             Ok(reference) => {
-                self.active_mut().open.insert(index, reference);
+                self.active_mut().open.insert(at, (index, reference));
                 Ok(reference)
             }
             Err(error) => {

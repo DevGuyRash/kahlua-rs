@@ -204,12 +204,10 @@ fn array() {
     check("array.lua");
 }
 
-/// Kahlua's `pcall` reaches the called function through `KahluaThread.call`, which pushes its frame with
-/// `insideCoroutine = false` (KahluaThread.java:113), so nothing under a `pcall` may yield: `Coroutine.java:378`
-/// then fails with "Can not yield outside of a coroutine". This port's `ReturnTo::Protected` keeps the caller's
-/// `can_yield` (vm/execute.rs:188), so the yield succeeds and the coroutine never reaches its own return.
+/// Its "illegal yield" case needs `pcall` to be a yield boundary, as Kahlua's is: `pcall` reaches the called
+/// function through `KahluaThread.call`, which pushes the frame with `canYield` false
+/// (KahluaThread.java:130–131), so `Coroutine.java:378` fails with "Can not yield outside of a coroutine".
 #[test]
-#[ignore = "pcall does not establish a yield boundary yet; the core owns can_yield"]
 fn coroutine_illegal_yield() {
     check("coroutine.lua");
 }

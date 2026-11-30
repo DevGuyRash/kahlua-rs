@@ -20,12 +20,14 @@ impl Vm {
     pub(crate) fn collect(&mut self) {
         let mut gray = Vec::new();
         gray.extend(self.pins.values().copied().map(Edge::Value));
+        gray.extend(self.pending_args.iter().copied().map(Edge::Value));
         gray.extend(
             self.metatables
                 .iter()
                 .flatten()
                 .map(|&table| Edge::Value(Value::Table(table))),
         );
+        gray.extend(self.names.iter().map(|&name| Edge::Value(Value::Str(name))));
         gray.extend([
             Edge::Value(Value::Table(self.globals)),
             Edge::Value(Value::Table(self.registry)),
@@ -69,16 +71,14 @@ impl Vm {
                             .iter()
                             .map(|frame| Edge::Value(Value::Function(frame.function))),
                     );
-                    gray.extend(co.open.values().copied().map(Edge::Upvalue));
+                    gray.extend(co.open.iter().map(|&(_, reference)| Edge::Upvalue(reference)));
                 }
                 Edge::Value(Value::Userdata(reference)) if heap.userdata.mark(reference.into()) => {
                     gray.extend(
                         heap.userdata_metatable(reference)
                             .map(|table| Edge::Value(Value::Table(table))),
                     );
-                    if let Some(error) = heap.userdata::<crate::Error>(reference) {
-                        gray.push(Edge::Value(error.value));
-                    }
+                    gray.extend(heap.userdata_slots(reference).iter().copied().map(Edge::Value));
                 }
                 Edge::Proto(reference) if heap.protos.mark(reference.into()) => {
                     let proto = heap.protos.get(reference.into());

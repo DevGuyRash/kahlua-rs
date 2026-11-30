@@ -1,4 +1,8 @@
-use super::{Frame, NativeClosure, NativeCode, Vm, execute::CallStyle, meta::Lookup};
+use super::{
+    Frame, NativeClosure, NativeCode, Vm,
+    execute::CallStyle,
+    meta::{Lookup, Name},
+};
 use crate::{Error, Heap, StrRef, TableRef, Value, ValueType, value::FnRef};
 
 /// The arguments and result stack of one native call.
@@ -34,6 +38,39 @@ impl Ctx<'_> {
     pub fn push_str(&mut self, text: &str) -> Result<(), Error> {
         let string = self.heap().intern(text)?;
         self.push(Value::Str(string))
+    }
+
+    /// How many values this native has pushed: the size of its result area.
+    ///
+    /// The area sits above the arguments and survives a [`Self::call`], so a native anchors a heap
+    /// value by pushing it once and overwriting that slot each time round a loop, rather than
+    /// pushing a slot per iteration.
+    pub fn pushed(&self) -> usize {
+        self.vm.active().stack.len() - self.frame.top
+    }
+
+    /// A value this native pushed, read back after a call that may have collected.
+    pub fn pushed_at(&self, index: usize) -> Value {
+        self.vm
+            .active()
+            .stack
+            .get(self.frame.top + index)
+            .copied()
+            .unwrap_or(Value::Nil)
+    }
+
+    pub fn replace_pushed(&mut self, index: usize, value: Value) -> Result<(), Error> {
+        let at = self.frame.top + index;
+        if at >= self.vm.active().stack.len() {
+            return Err(Error::runtime("invalid pushed value index"));
+        }
+        self.vm.set(at, value);
+        Ok(())
+    }
+
+    /// Keeps `count` pushed values, dropping the rest or padding with nil: Kahlua's `setTop`.
+    pub fn set_pushed(&mut self, count: usize) -> Result<(), Error> {
+        self.vm.stack_resize(self.frame.top + count)
     }
 
     pub fn upvalue(&self, i: usize) -> Value {
@@ -136,7 +173,7 @@ impl Ctx<'_> {
             }
             Value::Nil | Value::Bool(_) => self.vm.java_string(value, true),
             _ => {
-                let fun = self.vm.meta(value, "__tostring");
+                let fun = self.vm.meta(value, Name::ToString);
                 if !fun.is_nil() {
                     let result = self.call_meta(fun, [value, Value::Nil, Value::Nil])?;
                     if matches!(result, Value::Nil | Value::Str(_)) {
