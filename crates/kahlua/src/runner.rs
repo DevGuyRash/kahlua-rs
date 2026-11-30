@@ -86,9 +86,8 @@ pub fn set_args(lua: &mut Lua, args: &[String]) -> Result<(), Error> {
 /// absolute name, a name with a `..` step, an empty name, or one ending in a separator.
 ///
 /// `ReferenceRunner` resolves and normalises the name and then refuses what no longer starts with
-/// its root, which comes to the same thing. `kahlua_pz::Require::relative` has this rule too, for
-/// the game's own folders.
-fn relative(name: &str) -> Option<PathBuf> {
+/// its root, which comes to the same thing. Every `require` in this workspace resolves names with it.
+pub fn module_path(name: &str) -> Option<PathBuf> {
     if name.is_empty() || name.ends_with('/') {
         return None;
     }
@@ -114,7 +113,7 @@ fn require(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         ctx.push(cached)?;
         return Ok(Ret::Values(1));
     }
-    let found = relative(&name).and_then(|relative| {
+    let found = module_path(&name).and_then(|relative| {
         ctx.heap()
             .userdata::<Vec<PathBuf>>(roots)
             .expect("Require::register stores the roots")

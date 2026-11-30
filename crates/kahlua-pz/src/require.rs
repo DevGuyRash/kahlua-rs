@@ -1,4 +1,4 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// `require(name)` resolved against ordered roots: the first `<root>/<name>.lua` that is a file.
 ///
@@ -44,7 +44,7 @@ impl Require {
 
     /// The file a name resolves to, or `None` when no root holds it.
     pub fn resolve(&self, name: &str) -> Option<PathBuf> {
-        let relative = Self::relative(name)?;
+        let relative = kahlua::runner::module_path(name)?;
         self.roots
             .iter()
             .map(|root| root.join(&relative))
@@ -53,31 +53,9 @@ impl Require {
 
     /// Every candidate path, in root order, whether or not it exists. For a host that reports what it looked for.
     pub fn candidates(&self, name: &str) -> Vec<PathBuf> {
-        match Self::relative(name) {
+        match kahlua::runner::module_path(name) {
             Some(relative) => self.roots.iter().map(|root| root.join(&relative)).collect(),
             None => Vec::new(),
-        }
-    }
-
-    /// `<name>.lua` as a path below a root, or `None` for a name that would not stay below one: an absolute
-    /// name, a name with a `..` step, or an empty name.
-    fn relative(name: &str) -> Option<PathBuf> {
-        if name.is_empty() || name.ends_with('/') {
-            return None;
-        }
-        let path = PathBuf::from(format!("{name}.lua"));
-        let mut relative = PathBuf::new();
-        for component in path.components() {
-            match component {
-                Component::Normal(part) => relative.push(part),
-                Component::CurDir => {}
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
-            }
-        }
-        if relative.as_os_str().is_empty() {
-            None
-        } else {
-            Some(relative)
         }
     }
 }
@@ -159,8 +137,8 @@ mod tests {
 
     #[test]
     fn a_name_is_a_folder_name_only_when_it_has_no_trailing_slash() {
-        assert_eq!(Require::relative("a/b"), Some(PathBuf::from("a/b.lua")));
-        assert_eq!(Require::relative("a/"), None);
+        assert_eq!(kahlua::runner::module_path("a/b"), Some(PathBuf::from("a/b.lua")));
+        assert_eq!(kahlua::runner::module_path("a/"), None);
     }
 
     #[test]
