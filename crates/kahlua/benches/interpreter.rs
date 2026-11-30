@@ -139,7 +139,7 @@ fn instruction_formula(build: &dyn Fn(f64) -> Proto) -> (u64, u64) {
     (fixed, per_iteration)
 }
 
-fn time(build: &dyn Fn(f64) -> Proto, iterations: u32) -> Duration {
+fn time(build: &dyn Fn(f64) -> Proto, iterations: u32, expected: f64) -> Duration {
     let mut lua = Lua::new_bare();
     set_up_tables(&mut lua);
     let f = lua.load_proto(build(f64::from(iterations)), "bench").unwrap();
@@ -147,16 +147,17 @@ fn time(build: &dyn Fn(f64) -> Proto, iterations: u32) -> Duration {
     let start = Instant::now();
     let out = lua.call(f, &[]).unwrap();
     let elapsed = start.elapsed();
-    assert!(matches!(out[0], Value::Number(_)));
+    // Check the answer, so a loop that quietly stopped doing the work cannot look fast.
+    assert_eq!(out[0], Value::Number(expected), "wrong sum");
     elapsed
 }
 
 const RUNS: usize = 7;
 
-fn report(name: &str, build: &dyn Fn(f64) -> Proto, iterations: u32) {
+fn report(name: &str, build: &dyn Fn(f64) -> Proto, iterations: u32, expected: f64) {
     let (fixed, per_iteration) = instruction_formula(build);
     let instructions = fixed + per_iteration * u64::from(iterations);
-    let mut times: Vec<Duration> = (0..RUNS).map(|_| time(build, iterations)).collect();
+    let mut times: Vec<Duration> = (0..RUNS).map(|_| time(build, iterations, expected)).collect();
     times.sort_unstable();
     let best = times[0].as_secs_f64();
     println!(
@@ -172,6 +173,8 @@ fn report(name: &str, build: &dyn Fn(f64) -> Proto, iterations: u32) {
 }
 
 fn main() {
-    report("numeric", &numeric, 2_000_000);
-    report("tables", &tables, 1_000_000);
+    // Both loops sum 1..=n, so the answer is n(n+1)/2.
+    let sum = |n: f64| n * (n + 1.0) / 2.0;
+    report("numeric", &numeric, 2_000_000, sum(2e6));
+    report("tables", &tables, 1_000_000, sum(1e6));
 }

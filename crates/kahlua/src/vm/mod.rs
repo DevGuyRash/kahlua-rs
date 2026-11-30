@@ -46,8 +46,10 @@ impl NativeClosure {
 
 pub(crate) struct LoadedProto {
     pub source: Arc<str>,
-    pub code: Box<[u32]>,
-    pub constants: Box<[Value]>,
+    /// Shared so the interpreter loop can hold the code and constants of the frame it is running
+    /// without borrowing the heap for the whole frame.
+    pub code: Arc<[u32]>,
+    pub constants: Arc<[Value]>,
     pub children: Box<[ProtoRef]>,
     pub lines: Box<[u32]>,
     pub params: usize,
@@ -207,6 +209,14 @@ impl Vm {
 
     fn frame(&self) -> Frame {
         *self.active().frames.last().expect("executing coroutine has a frame")
+    }
+
+    fn frame_kind(&self) -> FrameKind {
+        self.active()
+            .frames
+            .last()
+            .expect("executing coroutine has a frame")
+            .kind
     }
 
     fn stack_resize(&mut self, len: usize) -> Result<(), Error> {

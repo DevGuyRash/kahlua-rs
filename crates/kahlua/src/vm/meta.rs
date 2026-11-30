@@ -2,7 +2,7 @@ use kahlua_compiler::opcode::*;
 
 use super::{
     ReturnTo, Vm,
-    execute::{Args, CallStyle},
+    execute::{Args, CallStyle, Flow},
 };
 use crate::{
     Error, TableRef, Value, ValueType,
@@ -57,7 +57,7 @@ names! {
 const ARITHMETIC: [Name; 6] = [Name::Add, Name::Sub, Name::Mul, Name::Div, Name::Mod, Name::Pow];
 const COMPARISON: [Name; 3] = [Name::Eq, Name::Lt, Name::Le];
 
-pub(super) enum Lookup {
+pub(crate) enum Lookup {
     Value(Value),
     Call(Value),
 }
@@ -171,23 +171,6 @@ impl Vm {
         Err(Error::runtime("loop in settable"))
     }
 
-    pub(super) fn get_index(&mut self, object: Value, key: Value, dest: usize) -> Result<(), Error> {
-        match self.find_index(object, key)? {
-            Lookup::Value(value) => {
-                self.set(dest, value);
-                Ok(())
-            }
-            Lookup::Call(fun) => self.meta_call(fun, [object, key, Value::Nil], ReturnTo::One(dest)),
-        }
-    }
-
-    pub(super) fn set_index(&mut self, object: Value, key: Value, value: Value) -> Result<(), Error> {
-        if let Some(fun) = self.find_newindex(object, key, value)? {
-            self.meta_call(fun, [object, key, value], ReturnTo::Discard)?;
-        }
-        Ok(())
-    }
-
     pub(super) fn meta_call(&mut self, fun: Value, args: [Value; 3], to: ReturnTo) -> Result<(), Error> {
         self.start_call(fun, Args::Slice(&args), to, CallStyle::Direct)
     }
@@ -208,38 +191,46 @@ impl Vm {
         }
     }
 
-    pub(super) fn arithmetic(&mut self, opcode: u32, lhs: Value, rhs: Value, dest: usize) -> Result<(), Error> {
-        if let (Some(x), Some(y)) = (self.raw_number(lhs), self.raw_number(rhs)) {
-            let value = match opcode {
-                OP_ADD => x + y,
-                OP_SUB => x - y,
-                OP_MUL => x * y,
-                OP_DIV => x / y,
-                OP_MOD if y == 0.0 => f64::NAN,
-                OP_MOD => x - f64::from((x / y) as i32) * y,
-                OP_POW => {
-                    if x.abs() == 1.0 && (y.is_infinite() || y.is_nan()) {
-                        f64::NAN
-                    } else {
-                        x.powf(y)
-                    }
+    /// KahluaThread.java:1013–1061. The interpreter loop runs this inline when both operands are
+    /// already numbers, which is the common case.
+    pub(super) fn raw_arithmetic(opcode: u32, x: f64, y: f64) -> f64 {
+        match opcode {
+            OP_ADD => x + y,
+            OP_SUB => x - y,
+            OP_MUL => x * y,
+            OP_DIV => x / y,
+            OP_MOD if y == 0.0 => f64::NAN,
+            OP_MOD => x - f64::from((x / y) as i32) * y,
+            OP_POW => {
+                if x.abs() == 1.0 && (y.is_infinite() || y.is_nan()) {
+                    f64::NAN
+                } else {
+                    x.powf(y)
                 }
-                _ => unreachable!(),
-            };
-            self.set(dest, Value::Number(value));
-        } else {
-            let name = ARITHMETIC[(opcode - OP_ADD) as usize];
-            let fun = self.binary_meta(lhs, rhs, name);
-            if fun.is_nil() {
-                return Err(Error::runtime(format!("{} not defined for operands", name.text())));
             }
-            self.meta_call(fun, [lhs, rhs, Value::Nil], ReturnTo::One(dest))?;
+            _ => unreachable!("only OP_ADD..=OP_POW reach arithmetic"),
         }
-        Ok(())
     }
 
-    pub(super) fn compare(&mut self, opcode: u32, mut lhs: Value, mut rhs: Value, skip_if: bool) -> Result<(), Error> {
-        let comparison = match (lhs, rhs) {
+    /// Arithmetic on operands that are not both numbers: Kahlua's string coercion, else the
+    /// metamethod.
+    pub(super) fn arithmetic(&mut self, opcode: u32, lhs: Value, rhs: Value, dest: usize) -> Result<Flow, Error> {
+        if let (Some(x), Some(y)) = (self.raw_number(lhs), self.raw_number(rhs)) {
+            self.set(dest, Value::Number(Self::raw_arithmetic(opcode, x, y)));
+            return Ok(Flow::Same);
+        }
+        let name = ARITHMETIC[(opcode - OP_ADD) as usize];
+        let fun = self.binary_meta(lhs, rhs, name);
+        if fun.is_nil() {
+            return Err(Error::runtime(format!("{} not defined for operands", name.text())));
+        }
+        self.meta_call(fun, [lhs, rhs, Value::Nil], ReturnTo::One(dest))?;
+        Ok(Flow::Frame)
+    }
+
+    /// The comparison when no metamethod is needed, or `None` when one is.
+    pub(super) fn raw_compare(&self, opcode: u32, lhs: Value, rhs: Value) -> Option<bool> {
+        match (lhs, rhs) {
             (Value::Number(x), Value::Number(y)) => Some(match opcode {
                 OP_EQ => x == y,
                 OP_LT => x < y,
@@ -253,15 +244,18 @@ impl Vm {
             }),
             _ if opcode == OP_EQ && lhs == rhs => Some(true),
             _ => None,
-        };
-
-        if let Some(result) = comparison {
-            if result == skip_if {
-                self.advance(1);
-            }
-            return Ok(());
         }
+    }
 
+    /// A comparison through a metamethod. `None` means a frame was pushed and `deliver` will decide;
+    /// `Some` is the result of the one case Kahlua settles without calling: a missing `__eq`.
+    pub(super) fn compare_meta(
+        &mut self,
+        opcode: u32,
+        mut lhs: Value,
+        mut rhs: Value,
+        skip_if: bool,
+    ) -> Result<Option<bool>, Error> {
         let name = COMPARISON[(opcode - OP_EQ) as usize];
         let mut fun = self.comparison_meta(lhs, rhs, name);
         let mut invert = false;
@@ -272,12 +266,12 @@ impl Vm {
         }
         if !fun.is_nil() {
             self.meta_call(fun, [lhs, rhs, Value::Nil], ReturnTo::Compare { invert, skip_if })?;
-        } else if opcode != OP_EQ {
-            return Err(Error::runtime(format!("{} not defined for operand", name.text())));
-        } else if !skip_if {
-            self.advance(1);
+            return Ok(None);
         }
-        Ok(())
+        if opcode != OP_EQ {
+            return Err(Error::runtime(format!("{} not defined for operand", name.text())));
+        }
+        Ok(Some(false))
     }
 
     fn comparison_meta(&self, lhs: Value, rhs: Value, name: Name) -> Value {
@@ -291,7 +285,7 @@ impl Vm {
         first: usize,
         mut next: usize,
         mut result: Value,
-    ) -> Result<(), Error> {
+    ) -> Result<Flow, Error> {
         if next > first && Self::raw_concat(result) {
             let upper = next;
             while next > first && Self::raw_concat(self.get(next - 1)) {
@@ -310,6 +304,7 @@ impl Vm {
         }
         if next == first {
             self.set(dest, result);
+            return Ok(Flow::Same);
         } else {
             let left = self.get(next - 1);
             let fun = self.binary_meta(left, result, Name::Concat);
@@ -330,7 +325,7 @@ impl Vm {
                 },
             )?;
         }
-        Ok(())
+        Ok(Flow::Frame)
     }
 
     fn raw_concat(value: Value) -> bool {
