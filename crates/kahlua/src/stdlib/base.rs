@@ -59,9 +59,11 @@ fn print(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 fn select(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     require_count(ctx, 1)?;
     let arg = ctx.arg(1);
-    if let Value::Str(string) = arg
-        && ctx.heap().string(string).units().next() == Some(u16::from(b'#'))
-    {
+    let is_count = match arg {
+        Value::Str(string) => ctx.heap().string(string).units().next() == Some(u16::from(b'#')),
+        _ => false,
+    };
+    if is_count {
         return result(ctx, Value::Number((ctx.nargs() - 1) as f64));
     }
     let index = ctx
@@ -194,9 +196,11 @@ fn setfenv(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         return Err(Error::runtime("expected a table"));
     }
     let env = table_arg(ctx, 2)?;
-    let function = if let Value::Function(f) = arg
-        && !f.is_native()
-    {
+    let lua_function = match arg {
+        Value::Function(f) if !f.is_native() => Some(f),
+        _ => None,
+    };
+    let function = if let Some(f) = lua_function {
         f
     } else {
         let level = ctx

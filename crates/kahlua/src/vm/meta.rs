@@ -73,11 +73,11 @@ impl Vm {
         let mut current = object;
         for _ in 0..MAX_INDEX_RECURSION {
             let meta = self.meta(current, "__newindex");
-            if let Value::Table(table) = current
-                && (meta.is_nil() || !self.heap.rawget(table, key).is_nil())
-            {
-                self.heap.rawset(table, key, value)?;
-                return Ok(None);
+            if let Value::Table(table) = current {
+                if meta.is_nil() || !self.heap.rawget(table, key).is_nil() {
+                    self.heap.rawset(table, key, value)?;
+                    return Ok(None);
+                }
             }
             match meta {
                 Value::Nil => return Err(Error::runtime("attempted index of non-table")),
