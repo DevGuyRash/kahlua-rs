@@ -1,2 +1,3 @@
 /target
 *.lbc.tmp
+/.worktrees
