@@ -7,7 +7,6 @@ mod error;
 mod gc;
 mod heap;
 mod lua;
-mod number;
 pub mod stdlib;
 mod string;
 mod table;
