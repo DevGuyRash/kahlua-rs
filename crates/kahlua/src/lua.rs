@@ -1,7 +1,7 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
 use crate::{
-    CoRef, Error, FnRef, Heap, NativeFn, Proto, TableRef, Value, ValueType,
+    Clock, CoRef, Error, FnRef, Heap, NativeFn, Proto, TableRef, Value, ValueType,
     heap::OUT_OF_MEMORY,
     vm::{Coroutine, NativeClosure, NativeCode, Vm},
 };
@@ -46,6 +46,7 @@ impl Lua {
                 remaining: u64::MAX,
                 native_depth: 0,
                 bytecode_loader: None,
+                clock: Clock::Real,
             },
             next_pin: 0,
         };

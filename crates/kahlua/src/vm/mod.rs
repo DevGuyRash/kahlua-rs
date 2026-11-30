@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    Error, FnRef, Heap, TableRef, Value,
+    Clock, Error, FnRef, Heap, TableRef, Value,
     value::{CoRef, ProtoRef, UpRef},
 };
 
@@ -178,6 +178,7 @@ pub(crate) struct Vm {
     pub instruction_limit: Option<u64>,
     pub(crate) remaining: u64,
     pub(crate) native_depth: usize,
+    pub clock: Clock,
 }
 
 impl Vm {
