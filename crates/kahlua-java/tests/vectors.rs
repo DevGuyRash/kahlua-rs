@@ -1,9 +1,9 @@
-//! Every expected value here came out of OpenJDK 27 on this machine, written down by
-//! `tests/data/Gen.java` in one run. Nothing in these tables was produced by the code under test.
+//! Every expected value here came out of OpenJDK 27, written down by `tests/data/Gen.java` in one run. Nothing in
+//! these tables was produced by the code under test.
 //!
-//! Rerun the generator with
-//! `<scratchpad>/bin/kjava java crates/kahlua-java/tests/data/Gen.java crates/kahlua-java/tests/data`
-//! (it needs a free JVM slot, and it rewrites every `*_data.rs` beside it).
+//! Rerun the generator from the repository root with
+//! `java crates/kahlua-java/tests/data/Gen.java crates/kahlua-java/tests/data`
+//! (it rewrites every `*_data.rs` beside it).
 //!
 //! `Gen.java` transcribes the Kahlua methods it is the oracle for (`numberToString`, `tonumber`, `round`, `modf`,
 //! `fmod`, `frexp`, `ldexp`, `ipow`) from Kahlua2's own source, so those expectations are Kahlua's code running
