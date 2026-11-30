@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod clock;
 mod error;
 mod gc;
 mod heap;
@@ -13,6 +14,7 @@ mod table;
 mod value;
 mod vm;
 
+pub use clock::Clock;
 pub use error::Error;
 pub use heap::Heap;
 pub use kahlua_compiler::Proto;
