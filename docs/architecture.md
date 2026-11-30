@@ -30,6 +30,8 @@ A Kahlua string is a Java `String`: a sequence of UTF-16 code units. `#s`, `stri
 
 Source text is `&str`; the lexer walks it as UTF-16 units. Output (`print`, errors to the host) is encoded as UTF-8; unpaired surrogates become U+FFFD.
 
+A string literal is decoded as Kahlua decodes it, which is not one unit per escape. Kahlua's lexer gathers a literal into a byte buffer, casting each unit it read to a byte, and builds the string with `new String(bytes, "UTF-8")` (`LexState.save`, `LexState.newstring`), and so does this port, through `kahlua_java::decode_utf8`, Java's own decoder down to how many replacement characters a malformed run yields. So `"\195\169"` is the one character U+00E9, `"\255"` is U+FFFD, and a non-ASCII character written straight into a literal is cut to its low byte and does not survive. Long strings and names take the same path. `loadstring` first puts its source through `getBytes("UTF-8")` as `LuaCompiler.loadstring` does, which is a round trip for text and turns a lone surrogate into `?`.
+
 ## Numbers to and from text
 
 - `tostring(n)` is `KahluaUtil.numberToString`: `nan`, `inf`, `-inf`; an integral value with magnitude below `1e14` prints as a Java `long`; anything else as Java `Double.toString` (shortest digits that round-trip; `1.0E14`, `1.5E-5`, `0.001`, `1234567.0` layouts exactly as Java).

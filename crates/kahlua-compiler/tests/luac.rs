@@ -12,6 +12,9 @@
 //!   The main chunk is vararg in both and has no `arg`, so it is compared in full.
 //! - `snippets/divergent.lua` collects the places where Kahlua's own arithmetic and constant handling part from
 //!   Lua's. It is excluded here and pinned against Kahlua in `tests/kahlua_reference.rs` instead.
+//! - a literal holding anything but ASCII reaches Kahlua as bytes cut from its UTF-16 units and decoded as
+//!   UTF-8, where Lua keeps the source's own bytes, so luac's string constants are compared after that same
+//!   reading (`as_kahlua_reads_it`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,12 +75,26 @@ fn luac_proto(path: &Path) -> Proto {
     load_binary(&bytes, "?").unwrap_or_else(|e| panic!("cannot read the chunk of {}: {e}", path.display()))
 }
 
+/// A string constant as Kahlua's lexer reads the same literal: it cuts every unit the literal holds to a byte
+/// and builds the string from those bytes as UTF-8 (`LexState.save`, `LexState.newstring`), where Lua's lexer
+/// keeps the source's bytes as they are. The two agree for an ASCII literal and part for any other, so what
+/// this crate must produce is luac's own constant put through that reading.
+fn as_kahlua_reads_it(constant: &Constant) -> Constant {
+    match constant {
+        Constant::String(units) if units.iter().any(|&unit| unit > 0x7f) => {
+            let bytes: Vec<u8> = units.iter().map(|&unit| unit as u8).collect();
+            Constant::String(kahlua_java::decode_utf8(&bytes).into())
+        }
+        other => other.clone(),
+    }
+}
+
 fn constants_match(expected: &[Constant], actual: &[Constant]) -> bool {
     expected.len() == actual.len()
         && expected.iter().zip(actual).all(|(e, a)| match (e, a) {
             // luac's chunk holds a number's bits, so compare bits and not values: that catches -0.0 and NaN.
             (Constant::Number(e), Constant::Number(a)) => e.to_bits() == a.to_bits(),
-            _ => e == a,
+            _ => &as_kahlua_reads_it(e) == a,
         })
 }
 

@@ -1,8 +1,10 @@
 //! The Kahlua2 Lua 5.1 compiler: a port of the LuaJ-derived compiler in Kahlua2 (`LexState`, `FuncState`,
 //! `LuaCompiler`), which turns source text into the [`Proto`]s that `kahlua` executes.
 //!
-//! The source is walked as UTF-16 code units, because the Java lexer reads Java `char`s from a `Reader`. String
-//! constants are therefore sequences of UTF-16 units, and an escape such as `\200` produces the unit 200.
+//! The source is walked as UTF-16 code units, because the Java lexer reads Java `char`s from a `Reader`. A string
+//! constant is a sequence of UTF-16 units, built the way Kahlua builds it: the lexer gathers the literal into a
+//! byte buffer, cutting each unit to a byte, and decodes those bytes as UTF-8 (`LexState.newstring`), so `\200`
+//! is the replacement character and `\195\169` is U+00E9.
 
 #![forbid(unsafe_code)]
 

@@ -1,9 +1,10 @@
 //! The lexical half of Kahlua2's `LexState`: the token scanner and the wording of its errors.
 //!
 //! Kahlua reads the source from a `Reader`, so `current` is a Java `char`, a UTF-16 code unit, and `EOZ` is -1.
-//! Kahlua collects a token's text in a `byte[]` and decodes it as UTF-8 at the end; this port collects UTF-16 units
-//! and keeps them, so a non-ASCII character in a string literal survives instead of becoming a replacement
-//! character, and `\200` is the unit 200 rather than a malformed UTF-8 byte.
+//! It collects a token's text in a `byte[]`, casting each unit to a byte (`LexState.save`), and builds the string
+//! from those bytes as UTF-8 (`LexState.newstring`). So `"\195\169"` is the one unit U+00E9, `"\255"` is the
+//! replacement character, and a non-ASCII character written into a literal is cut to its low byte and then decoded.
+//! This port does the same, byte buffer and all, through [`kahlua_java::decode_utf8`].
 
 use std::sync::Arc;
 
@@ -121,8 +122,9 @@ pub(crate) struct Lexer {
     pub(crate) lastline: u32,
     pub(crate) t: Token,
     pub(crate) lookahead: Token,
-    /// The text of the token last scanned, which `txtToken` reports in an error.
-    buff: Vec<u16>,
+    /// The bytes of the token last scanned: a literal's own text, which `newstring` decodes and `txtToken`
+    /// reports in an error.
+    buff: Vec<u8>,
     /// The chunk id compile errors are positioned in (`LexState.source`).
     pub(crate) source: Arc<str>,
 }
@@ -168,7 +170,7 @@ impl Lexer {
     }
 
     fn save(&mut self, c: i32) {
-        self.buff.push(c as u16);
+        self.buff.push(c as u8); // `buff[nbuff++] = (byte) c`
     }
 
     fn skip_shebang(&mut self) {
@@ -219,7 +221,9 @@ impl Lexer {
 
     fn txt_token(&self, token: i32) -> String {
         match token {
-            TK_NAME | TK_STRING | TK_NUMBER => units_to_string(&self.buff),
+            // `new String(buff, 0, nbuff)`, which reads the bytes in the platform's charset: UTF-8 on every
+            // JDK this port is checked against.
+            TK_NAME | TK_STRING | TK_NUMBER => units_to_string(&self.buff_units()),
             _ => self.token2str(token),
         }
     }
@@ -265,12 +269,18 @@ impl Lexer {
     // the scanner
     // =============================================================
 
+    /// `newstring(buff, offset, len)`: `new String(bytes, "UTF-8")` over that part of the buffer.
     fn newstring(&self, offset: usize, len: usize) -> Arc<[u16]> {
-        Arc::from(&self.buff[offset..offset + len])
+        Arc::from(kahlua_java::decode_utf8(&self.buff[offset..offset + len]))
+    }
+
+    /// The whole buffer decoded, as `new String(buff, 0, nbuff)` reads it.
+    fn buff_units(&self) -> Vec<u16> {
+        kahlua_java::decode_utf8(&self.buff)
     }
 
     fn str2d(&self, token: &mut Token) -> Result<(), CompileError> {
-        match crate::num::str2d(&self.buff) {
+        match crate::num::str2d(&self.buff_units()) {
             Some(d) => {
                 token.r = d;
                 Ok(())
@@ -523,10 +533,11 @@ impl Lexer {
                                 break;
                             }
                         }
-                        if let Some(reserved) = reserved(&self.buff) {
+                        let ts = self.newstring(0, self.buff.len());
+                        if let Some(reserved) = reserved(&ts) {
                             return Ok(reserved);
                         }
-                        token.ts = Some(self.newstring(0, self.buff.len()));
+                        token.ts = Some(ts);
                         return Ok(TK_NAME);
                     } else {
                         self.next_char();

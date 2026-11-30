@@ -1,9 +1,10 @@
 //! String literals, escapes, long strings and comments.
 //!
-//! Kahlua's lexer collects a token's text in a `byte[]`, truncating each character it reads to its low eight bits,
-//! and decodes the buffer as UTF-8 at the end. This port collects UTF-16 code units and keeps them, which is the
-//! one place the lexer deliberately departs from Kahlua; `docs/architecture.md` asks for it, and the crate's
-//! report lists what it changes. The tests below pin both what is kept and what is now different.
+//! Kahlua's lexer collects a token's text in a `byte[]`, cutting each character it reads to its low eight bits,
+//! and builds the string from those bytes as UTF-8 at the end (`LexState.save`, `LexState.newstring`). So an
+//! escape is a byte and not a code unit: `"\195\169"` is the one character U+00E9, `"\255"` is the replacement
+//! character, and a literal's own non-ASCII characters do not survive. This port does the same, and the tests
+//! below pin it against what a real Kahlua produces (`tests/oracle`, `tests/parity/expected`).
 
 use kahlua_compiler::{Constant, compile, compile_units};
 
@@ -38,7 +39,8 @@ fn a_numeric_escape_takes_at_most_three_digits() {
     assert_eq!(units(r#""\0650""#), vec![65, b'0' as u16]);
     assert_eq!(units(r#""\0""#), vec![0]);
     assert_eq!(units(r#""a\0b""#), vec![b'a' as u16, 0, b'b' as u16]);
-    assert_eq!(units(r#""\255""#), vec![255]);
+    // The buffer holds the byte 255, which is not UTF-8, so the string holds the replacement character.
+    assert_eq!(units(r#""\255""#), vec![0xfffd]);
     // 255 is UCHAR_MAX, and one more is refused.
     assert_eq!(
         compile(r#"return "\256""#, "@t").map(|_| ()).unwrap_err().message(),
@@ -46,26 +48,39 @@ fn a_numeric_escape_takes_at_most_three_digits() {
     );
 }
 
-/// This is the deliberate difference. Kahlua writes the escape's value into a byte and decodes the buffer as
-/// UTF-8, so `"\200"` is one malformed byte and comes out as U+FFFD; here it is the code unit 200, which is what
-/// `string.char(200)` gives and what Lua 5.1's own byte string holds.
+/// An escape above 127 is a byte of the literal's UTF-8, not a code unit: alone it is malformed and becomes
+/// U+FFFD, and in a well-formed sequence the escapes together are one character. `tests/parity/expected` has
+/// upstream Kahlua2's own `#"\195\169"` of 1 and `string.byte` of 233.
 #[test]
-fn an_escape_above_127_is_the_code_unit_and_not_a_replacement_character() {
-    assert_eq!(units(r#""\200""#), vec![200]);
-    assert_eq!(units(r#""\128\255""#), vec![128, 255]);
-    assert_ne!(units(r#""\200""#), vec![0xfffd]);
+fn an_escape_above_127_is_a_byte_of_the_literals_utf8() {
+    assert_eq!(units(r#""\200""#), vec![0xfffd]);
+    assert_eq!(units(r#""\128\255""#), vec![0xfffd, 0xfffd]);
+    // Two bytes that spell U+00E9, three that spell U+20AC, four that spell U+1F986.
+    assert_eq!(units(r#""\195\169""#), vec![0x00e9]);
+    assert_eq!(units(r#""\226\130\172""#), vec![0x20ac]);
+    assert_eq!(units(r#""\240\159\166\134""#), vec![0xd83e, 0xdd86]);
+    // A well-formed sequence standing for a surrogate is one replacement character, as Java's decoder has it.
+    assert_eq!(units(r#""\237\160\128""#), vec![0xfffd]);
 }
 
-/// The same difference the other way round: a non-ASCII character in a literal keeps its own code unit, where
-/// Kahlua on a JVM whose default charset is UTF-8 truncates it to a byte and reads back U+FFFD.
+/// A non-ASCII character written into a literal is cut to its low byte before the buffer is decoded, so it does
+/// not survive. Kahlua's own test suite is written that way round too: `tests/upstream/utf8.lua` compares such a
+/// literal with itself, and `tests/oracle/up-utf8.txt` is Kahlua's own prototype for it.
 #[test]
-fn a_non_ascii_character_in_a_literal_keeps_its_code_unit() {
-    assert_eq!(units("\"ö\""), vec![0x00f6]);
-    assert_eq!(units("\"Hellö wörld\"").len(), 11);
-    assert_eq!(text("\"Hellö wörld\""), "Hellö wörld");
-    // A character outside the basic plane is the surrogate pair a Java String holds, so it counts as two.
-    assert_eq!(units("\"\u{1f600}\""), vec![0xd83d, 0xde00]);
-    assert_eq!(text("\"\u{1f600}\""), "\u{1f600}");
+fn a_non_ascii_character_in_a_literal_does_not_survive() {
+    // U+00F6 leaves the byte 0xf6 in the buffer, which is not UTF-8 on its own.
+    assert_eq!(units("\"ö\""), vec![0xfffd]);
+    assert_eq!(units("\"Hellö wörld\""), {
+        let mut want: Vec<u16> = "Hell".encode_utf16().collect();
+        want.push(0xfffd);
+        want.extend(" w".encode_utf16());
+        want.push(0xfffd);
+        want.extend("rld".encode_utf16());
+        want
+    });
+    // A character outside the basic plane is a surrogate pair in the source, and the low byte of each is kept:
+    // U+1F600 is D83D DE00, so the literal holds 0x3d and 0x00.
+    assert_eq!(units("\"\u{1f600}\""), vec![0x3d, 0x00]);
 }
 
 #[test]
@@ -76,12 +91,12 @@ fn a_source_held_as_code_units_compiles_the_same_way() {
         compile_units(&source, "@t").expect("compiles"),
         compile("return \"a\"", "@t").expect("compiles")
     );
-    // An unpaired surrogate in a literal survives as itself.
+    // An unpaired surrogate is cut to its low byte like any other unit: 0xd800 leaves a zero byte.
     let mut source: Vec<u16> = "return \"".encode_utf16().collect();
     source.push(0xd800);
     source.extend("\"".encode_utf16());
     let p = compile_units(&source, "@t").expect("compiles");
-    assert_eq!(p.constants, vec![Constant::String(vec![0xd800].into())]);
+    assert_eq!(p.constants, vec![Constant::String(vec![0].into())]);
 }
 
 #[test]

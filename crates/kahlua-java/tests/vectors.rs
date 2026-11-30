@@ -21,9 +21,11 @@ mod parse_int_data;
 mod random_data;
 #[path = "data/strict_math_data.rs"]
 mod strict_math_data;
+#[path = "data/utf8_data.rs"]
+mod utf8_data;
 
 use kahlua_java::{
-    Random, SeedUniquifier, char_digit, double_hash_code, double_to_int, double_to_long, double_to_short,
+    Random, SeedUniquifier, char_digit, decode_utf8, double_hash_code, double_to_int, double_to_long, double_to_short,
     double_to_string, fmod, frexp, ipow, ldexp, modf, number_to_string, parse_double, parse_int, parse_long, round,
     strict, string_hash_code, tonumber,
 };
@@ -521,4 +523,21 @@ fn the_angle_conversions_match_strictmath() {
     let args = strict_math_data::ARGS_WIDE;
     check1("toDegrees", args, strict_math_data::TO_DEGREES, strict::to_degrees);
     check1("toRadians", args, strict_math_data::TO_RADIANS, strict::to_radians);
+}
+
+/// Hex digit pairs as bytes, hex quadruples as UTF-16 units: how `utf8_data.rs` writes a case down.
+fn hex<const WIDTH: usize>(text: &str) -> Vec<u32> {
+    text.as_bytes()
+        .chunks(WIDTH)
+        .map(|digits| u32::from_str_radix(std::str::from_utf8(digits).expect("hex digits"), 16).expect("hex"))
+        .collect()
+}
+
+#[test]
+fn decode_utf8_is_the_string_constructor() {
+    for &(input, expected) in utf8_data::DECODE_UTF8 {
+        let bytes: Vec<u8> = hex::<2>(input).into_iter().map(|byte| byte as u8).collect();
+        let want: Vec<u16> = hex::<4>(expected).into_iter().map(|unit| unit as u16).collect();
+        assert_eq!(decode_utf8(&bytes), want, "new String(bytes, \"UTF-8\") of {input}");
+    }
 }

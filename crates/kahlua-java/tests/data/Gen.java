@@ -22,6 +22,7 @@ public class Gen {
         parseDoubles();
         parseInts();
         charDigit();
+        utf8();
         randoms();
         kahluaMath();
         strictMath();
@@ -542,6 +543,83 @@ public class Gen {
         int take(int bits) {
             return next(bits);
         }
+    }
+
+    // ---------------------------------------------------------------- utf8
+
+    /** Lead and continuation bytes worth pairing: boundaries of every form, valid and not. */
+    static final int[] UTF8_BYTES = {
+        0x00, 0x41, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf,
+        0xc0, 0xc1, 0xc2, 0xdf, 0xe0, 0xe1, 0xed, 0xef, 0xf0, 0xf1, 0xf4, 0xf5, 0xf7, 0xf8, 0xff,
+    };
+
+    /** A smaller set, for the three- and four-byte forms. */
+    static final int[] UTF8_SHORT = {0x41, 0x80, 0x8f, 0x90, 0xa0, 0xbf, 0xc2, 0xe0, 0xed, 0xf0, 0xf4, 0xff};
+
+    /**
+     * What {@code new String(bytes, "UTF-8")} makes of malformed input, which is how Kahlua's lexer builds
+     * every string literal (LexState.newstring).
+     */
+    static void utf8() throws IOException {
+        PrintWriter w = rust("utf8_data.rs");
+        w.println("// `new String(bytes, \"UTF-8\")` as hex: the bytes in, the UTF-16 units out.");
+        w.println("#[rustfmt::skip]");
+        w.println("pub static DECODE_UTF8: &[(&str, &str)] = &[");
+        List<byte[]> cases = new ArrayList<>();
+        for (int b1 = 0; b1 <= 0xff; b1++) {
+            cases.add(new byte[] {(byte) b1});
+        }
+        for (int b1 : UTF8_BYTES) {
+            for (int b2 : UTF8_BYTES) {
+                cases.add(new byte[] {(byte) b1, (byte) b2});
+                cases.add(new byte[] {(byte) b1, (byte) b2, (byte) 0x41});
+            }
+        }
+        for (int b1 : UTF8_SHORT) {
+            for (int b2 : UTF8_SHORT) {
+                for (int b3 : UTF8_SHORT) {
+                    cases.add(new byte[] {(byte) b1, (byte) b2, (byte) b3});
+                }
+            }
+        }
+        for (int b1 : new int[] {0xf0, 0xf1, 0xf4, 0xf5}) {
+            for (int b2 : new int[] {0x41, 0x80, 0x8f, 0x90, 0xbf}) {
+                for (int b3 : new int[] {0x41, 0x80, 0xbf}) {
+                    for (int b4 : new int[] {0x41, 0x80, 0xbf}) {
+                        cases.add(new byte[] {(byte) b1, (byte) b2, (byte) b3, (byte) b4});
+                    }
+                }
+            }
+        }
+        // The literals the parity probes write down, and a few whole strings.
+        cases.add(new byte[] {});
+        cases.add("Hello, World".getBytes("UTF-8"));
+        cases.add(new byte[] {(byte) 0xc3, (byte) 0xa9});
+        cases.add(new byte[] {(byte) 0xff});
+        cases.add(new byte[] {(byte) 0x80, (byte) 0x81});
+        cases.add(new byte[] {0x00, 0x61, 0x62, 0x63});
+        cases.add(new byte[] {(byte) 0xe2, (byte) 0x82, (byte) 0xac, 0x21});
+        cases.add(new byte[] {(byte) 0xf0, (byte) 0x9f, (byte) 0xa6, (byte) 0x86, 0x21});
+        cases.add(new byte[] {(byte) 0xf4, (byte) 0x8f, (byte) 0xbf, (byte) 0xbf});
+        cases.add(new byte[] {(byte) 0xed, (byte) 0xa0, (byte) 0x80, (byte) 0xed, (byte) 0xb0, (byte) 0x80});
+        cases.add(new byte[] {(byte) 0xc0, (byte) 0x80, (byte) 0xc1, (byte) 0xbf});
+        cases.add(new byte[] {(byte) 0xe0, (byte) 0x80, (byte) 0x80});
+        cases.add(new byte[] {(byte) 0xf0, (byte) 0x80, (byte) 0x80, (byte) 0x80});
+        cases.add(new byte[] {(byte) 0xc2, (byte) 0xa9, (byte) 0xc2});
+        for (byte[] bytes : cases) {
+            String decoded = new String(bytes, "UTF-8");
+            StringBuilder in = new StringBuilder();
+            for (byte b : bytes) {
+                in.append(String.format("%02x", b & 0xff));
+            }
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < decoded.length(); i++) {
+                out.append(String.format("%04x", (int) decoded.charAt(i)));
+            }
+            w.println("    (\"" + in + "\", \"" + out + "\"),");
+        }
+        w.println("];");
+        w.close();
     }
 
     static void randoms() throws IOException {
