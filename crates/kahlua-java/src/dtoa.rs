@@ -14,7 +14,7 @@
 
 use core::cmp::Ordering;
 
-use crate::big::{difference, term};
+use crate::big::{Big, difference, term};
 
 const FRAC_BITS: u32 = 52;
 const FRAC_MASK: u64 = (1 << FRAC_BITS) - 1;
@@ -149,12 +149,24 @@ fn candidate(m: u64, e: i32, k: i32, digits: i32, interval: &Interval) -> Option
 }
 
 /// `floor(m * 2^e / 10^q)`, which is between `10^(digits-1)` and `10^digits` by the choice of `q`.
+///
+/// What this divides by is only ever a power of two times a power of five, so it is a shift and a
+/// chain of single-word divisions rather than a division by a big integer. Floor division by one
+/// factor and then by the rest is floor division by the product, so the two run one after the other.
 fn scaled_floor(m: u64, e: i32, q: i32) -> u64 {
-    let pow2_floor = e.min(0);
-    let pow10_floor = (-q).min(0);
-    let numerator = term(m, e, -q, pow2_floor, pow10_floor);
-    let denominator = term(1, 0, 0, pow2_floor, pow10_floor);
-    numerator.div_floor(&denominator)
+    let mut value = Big::from_u64(m);
+    if q < 0 {
+        value.mul_pow10(q.unsigned_abs());
+    }
+    if e > 0 {
+        value.shl(e as u32);
+    }
+    let twos = if e < 0 { e.unsigned_abs() } else { 0 } + if q > 0 { q.unsigned_abs() } else { 0 };
+    value.shr(twos);
+    if q > 0 {
+        value.div_pow5(q.unsigned_abs());
+    }
+    value.as_u64()
 }
 
 /// Does `s * 10^q` read back as this double?

@@ -63,6 +63,55 @@ fn number_to_string_matches_kahlua() {
     }
 }
 
+/// The significant digits of a Java rendering: its mantissa without the sign, the point, the
+/// exponent, and the zeros at either end that carry no significance.
+fn significant_digits(text: &str) -> usize {
+    let mantissa = text.split(['E', 'e']).next().expect("a rendering has a mantissa");
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    digits.trim_start_matches('0').trim_end_matches('0').len().max(1)
+}
+
+/// Over a wide sweep of doubles, the rendering reads back as its own double and no shorter decimal
+/// would. That is the whole of "the shortest decimal that round-trips", checked against Rust's own
+/// correctly rounded formatter and this crate's parser rather than against the renderer's workings.
+///
+/// The nearest `n`-digit decimal to a value is the likeliest of all `n`-digit decimals to read back
+/// as it, so one failing to read back rules out every decimal of that length.
+#[test]
+fn rendering_is_the_shortest_decimal_that_reads_back() {
+    let mut random = Random::new(0x5f3e_1c2b_a970_4d61);
+    let mut checked = 0;
+    for step in 0..40_000u64 {
+        // A spread of exponents and significands, with the whole bit pattern thrown in as well.
+        let bits = match step % 4 {
+            0 => random.next_long() as u64,
+            1 => ((step % 2047) << 52) | (random.next_long() as u64 & ((1 << 52) - 1)),
+            2 => (1023u64 << 52) | (random.next_long() as u64 & ((1 << 52) - 1)),
+            _ => random.next_long() as u64 & 0x000f_ffff_ffff_ffff,
+        };
+        let value = f64::from_bits(bits);
+        if !value.is_finite() {
+            continue;
+        }
+        checked += 1;
+        let text = double_to_string(value);
+        let back = parse_double(&units(&text)).expect("every rendering parses");
+        assert_eq!(back.to_bits(), bits, "{text} read back as {}", show(back.to_bits()));
+        let digits = significant_digits(&text);
+        if digits > 1 {
+            let shorter = format!("{value:.*e}", digits - 2);
+            let nearest = parse_double(&units(&shorter)).expect("a shorter decimal parses");
+            assert_ne!(
+                nearest.to_bits(),
+                bits,
+                "{} renders as {text} but the shorter {shorter} reads back as it too",
+                show(bits)
+            );
+        }
+    }
+    assert!(checked > 30_000, "only {checked} doubles were finite");
+}
+
 /// Every rendering must read back as the double it came from, which is what "shortest that round-trips" means.
 #[test]
 fn rendering_round_trips() {
