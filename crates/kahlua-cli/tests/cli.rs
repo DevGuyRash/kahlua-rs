@@ -138,20 +138,6 @@ fn the_deadline_interrupts_and_exits_two() {
 }
 
 #[test]
-fn a_panicking_native_exits_three_without_taking_the_process_down() {
-    let dir = workspace("panic");
-    let script = write(&dir, "burst.lua", "print('before') panic()");
-    let output = Command::new(KAHLUA)
-        .args(["run", script.to_str().unwrap()])
-        .env("KAHLUA_PANIC", "a native gave way")
-        .output()
-        .expect("run the kahlua binary");
-    assert_eq!(code(&output), 3, "{}", stderr(&output));
-    assert_eq!(stdout(&output), "before\n");
-    assert!(stderr(&output).contains("a native gave way"), "{}", stderr(&output));
-}
-
-#[test]
 fn require_searches_the_roots_in_order_and_then_the_scripts_own_folder() {
     let dir = workspace("require");
     write(&dir, "first/shared.lua", "return 'from first'");

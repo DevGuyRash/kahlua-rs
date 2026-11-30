@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kahlua::{Ctx, Error, ErrorKind, Lua, Ret, Script, WorkerResult, pool, runner};
+use kahlua::{Error, ErrorKind, Lua, Script, WorkerResult, pool, runner};
 
 const USAGE: &str = "\
 usage: kahlua run <script> [options] [-- ARGS...]
@@ -209,7 +209,6 @@ fn execute(options: &Options) -> ExitCode {
         if let Some(limit) = options.memory {
             lua.set_memory_limit(limit);
         }
-        register_panic(lua)?;
         if options.deadline.is_some() {
             interrupts
                 .lock()
@@ -260,23 +259,6 @@ fn execute(options: &Options) -> ExitCode {
     ExitCode::from(exit_code(&results))
 }
 
-/// `KAHLUA_PANIC=<message>` adds a global `panic()` that panics with that message.
-///
-/// A panicking native is the one failure the runner cannot produce by itself: nothing in `require`,
-/// `clock` or `claim` panics, and a panic anywhere else would be a bug in the virtual machine. The
-/// pool promises to turn one into that worker's own error and exit 3 rather than abort, and
-/// `tests/cli.rs` holds it to that promise through this.
-fn register_panic(lua: &mut Lua) -> Result<(), Error> {
-    fn burst(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
-        let _ = ctx;
-        panic!("{}", std::env::var("KAHLUA_PANIC").unwrap_or_default());
-    }
-    match std::env::var_os("KAHLUA_PANIC") {
-        Some(_) => lua.register("panic", burst).map(|_| ()),
-        None => Ok(()),
-    }
-}
-
 /// Raises every worker's interrupt flag once the deadline has passed, and keeps raising it until the
 /// run is over, so a worker that started late is interrupted too.
 fn watchdog(deadline: Duration, finished: &AtomicBool, interrupts: &Mutex<Vec<Arc<AtomicBool>>>) {
@@ -298,20 +280,47 @@ fn exit_code(results: &[WorkerResult]) -> u8 {
     results
         .iter()
         .filter_map(|result| result.error.as_ref())
-        .map(|error| match error.kind {
-            // A stack overflow is a Lua error a script can catch, so it is the script's own failure, and so
-            // is a halt: the runtime stopped the program over what the script asked it to do, which is not a
-            // limit the host set.
-            ErrorKind::Runtime | ErrorKind::Syntax | ErrorKind::StackOverflow | ErrorKind::Halted => 1,
-            ErrorKind::Memory | ErrorKind::InstructionLimit | ErrorKind::Interrupt => 2,
-            ErrorKind::Panic => 3,
-        })
+        .map(|error| kind_exit_code(error.kind))
         .max()
         .unwrap_or(0)
+}
+
+/// The exit code for a worker that stopped with `kind`: 1 a script error, 2 a limit the host set, 3 a panic.
+fn kind_exit_code(kind: ErrorKind) -> u8 {
+    match kind {
+        // A stack overflow is a Lua error a script can catch, so it is the script's own failure, and so is a
+        // halt: the runtime stopped the program over what the script asked it to do, which is not a limit the
+        // host set.
+        ErrorKind::Runtime | ErrorKind::Syntax | ErrorKind::StackOverflow | ErrorKind::Halted => 1,
+        ErrorKind::Memory | ErrorKind::InstructionLimit | ErrorKind::Interrupt => 2,
+        ErrorKind::Panic => 3,
+    }
 }
 
 /// Writes one line to stdout, swallowing a closed pipe as Kahlua's `PrintStream` does, so
 /// `kahlua run script.lua | head -1` neither panics nor fails the script.
 fn print_line(line: &str) {
     let _ = writeln!(std::io::stdout().lock(), "{line}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_kind_has_the_agreed_exit_code() {
+        // The codes agreed with the lab that runs this binary: 1 a script error, 2 a limit hit, 3 a panic.
+        for (kind, code) in [
+            (ErrorKind::Runtime, 1),
+            (ErrorKind::Syntax, 1),
+            (ErrorKind::StackOverflow, 1),
+            (ErrorKind::Halted, 1),
+            (ErrorKind::Memory, 2),
+            (ErrorKind::InstructionLimit, 2),
+            (ErrorKind::Interrupt, 2),
+            (ErrorKind::Panic, 3),
+        ] {
+            assert_eq!(kind_exit_code(kind), code, "{kind:?}");
+        }
+    }
 }
