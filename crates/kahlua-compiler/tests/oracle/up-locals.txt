@@ -1,0 +1,15 @@
+F 0
+N @up-locals
+H params=0 vararg=1 upvals=0 stack=4 ncode=9 nconst=3 nproto=0
+I 0 1 1
+I 1 1 16449
+I 2 1 129
+I 3 1 2147467296
+I 4 1 2147450911
+I 5 3 32773
+I 6 3 8388674
+I 7 3 16793628
+I 8 3 8388638
+K 0 num 3ff0000000000000
+K 1 num 0
+K 2 str 10 74 65 73 74 41 73 73 65 72 74

@@ -1,0 +1,24 @@
+F 0
+N @up-coroutinebug
+H params=0 vararg=1 upvals=0 stack=3 ncode=9 nconst=3 nproto=1
+I 0 1 5
+I 1 1 4210694
+I 2 3 100
+I 3 1 16810012
+I 4 4 69
+I 5 4 12615750
+I 6 4 128
+I 7 4 16793692
+I 8 4 8388638
+K 0 str 9 63 6f 72 6f 75 74 69 6e 65
+K 1 str 6 63 72 65 61 74 65
+K 2 str 6 72 65 73 75 6d 65
+F 0.0
+N @up-coroutinebug
+H params=0 vararg=0 upvals=0 stack=2 ncode=4 nconst=2 nproto=0
+I 0 2 5
+I 1 2 16449
+I 2 2 16793628
+I 3 3 8388638
+K 0 str 5 65 72 72 6f 72
+K 1 str 3 66 6f 6f

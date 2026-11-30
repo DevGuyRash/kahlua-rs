@@ -1,0 +1,1 @@
+E @bad-missing_equals:2: '=' expected near `<eof>`

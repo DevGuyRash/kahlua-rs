@@ -1,0 +1,1 @@
+E @bad-dots_outside:1: cannot use '...' outside a vararg function near `...`

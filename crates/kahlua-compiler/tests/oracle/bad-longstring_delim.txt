@@ -1,0 +1,1 @@
+E @bad-longstring_delim:1: invalid long string delimiter near `[==`

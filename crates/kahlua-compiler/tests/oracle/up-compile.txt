@@ -1,0 +1,16 @@
+F 0
+N @up-compile
+H params=0 vararg=1 upvals=0 stack=2 ncode=10 nconst=3 nproto=0
+I 0 1 16385
+I 1 1 7
+I 2 2 32773
+I 3 2 69
+I 4 2 12599383
+I 5 2 2147483670
+I 6 2 16450
+I 7 2 8388674
+I 8 2 16793628
+I 9 2 8388638
+K 0 str 1 61
+K 1 num 406fe00000000000
+K 2 str 10 74 65 73 74 41 73 73 65 72 74
