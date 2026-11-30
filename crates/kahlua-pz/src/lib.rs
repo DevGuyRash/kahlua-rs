@@ -22,19 +22,23 @@ use kahlua::{Error, Lua};
 
 pub use require::{Require, game_roots};
 
-/// The install the differences in this crate were reproduced from, as the probes recorded it.
-pub const CHECKED_BUILD: &str = "Project Zomboid Build 42 (unstable), Steam depot of 2025-11";
+/// The install the differences in this crate were reproduced from.
+///
+/// An install states no version in any file a program can read: the build number lives in the game's own
+/// classes, which this crate never reads. So the install is named by the branch it came from and identified by
+/// what it does carry openly — the `stdlib.lua` the profile loads, whose length and hash are below.
+pub const CHECKED_BUILD: &str = "Project Zomboid Build 42, unstable branch";
 /// `_VERSION` as that install's Kahlua reports it.
 pub const CHECKED_KAHLUA_VERSION: &str = "Kahlua 2.1.0 for Lua 5.1 (J2SE)";
 /// The length and the FNV-1a hash of that install's `stdlib.lua`, so a host can tell whether it has the same one.
 pub const CHECKED_STDLIB_BYTES: usize = 3183;
 pub const CHECKED_STDLIB_HASH: u64 = 0xd30b_3af4_95f9_f685;
 
-/// How deep the game's Kahlua lets a program go, measured by `tests/parity/limits.lua`.
+/// How deep the game's Kahlua lets a program go, as `tests/parity/limits.lua` measured it.
 ///
-/// Upstream's `Coroutine` stops at 100 call frames and 1000 stack values; the game raised both, and the probe
-/// measures the raised values in the same shapes upstream was measured in, so the difference between the two
-/// recordings is the difference between the two constants.
+/// Upstream's `Coroutine` stops at 100 call frames and 1000 stack values. The probe measures how deep a
+/// recursion goes and how many values an `unpack` pushes, in each Kahlua; the shapes measured are the same, so
+/// the difference between the two recordings is the difference between the two constants.
 pub const MAX_FRAMES: usize = 100;
 pub const MAX_STACK: usize = 1000;
 
