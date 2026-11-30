@@ -27,8 +27,10 @@ options:
                       searched after them
   --workers N         run the script in N states at once (default 1). Workers share nothing but
                       `claim(name)`, which is true for the first worker to ask for a name
-  --profile NAME      kahlua2 (the default), upstream Kahlua's own environment, or
-                      `pz --game DIR`, Project Zomboid's, which is not wired up yet
+  --profile NAME      kahlua2 (the default), upstream Kahlua's own environment, or pz, the
+                      environment a Project Zomboid install has
+  --game DIR          the install `--profile pz` reads, and whose media/lua folders `require`
+                      searches. Found on its own when it is left out
   --instructions N    stop a worker after N virtual machine instructions
   --memory BYTES      stop a worker when its live storage would pass BYTES
   --deadline SECONDS  interrupt every worker still running after SECONDS
@@ -123,7 +125,17 @@ fn parse(args: &[String]) -> Result<Options, String> {
         ("kahlua2", None) => Profile::Kahlua2,
         ("kahlua2", Some(_)) => return Err("--game belongs to --profile pz".into()),
         ("pz", Some(game)) => Profile::Zomboid { game },
-        ("pz", None) => return Err("--profile pz needs --game DIR, the game's install folder".into()),
+        // An install states where it is in no file, so kahlua-pz looks where one is usually put.
+        ("pz", None) => match kahlua_pz::find_game_dir() {
+            Some(game) => Profile::Zomboid { game },
+            None => {
+                return Err(
+                    "--profile pz found no install: give --game DIR, or set KAHLUA_PZ_GAME_DIR to the folder \
+                     holding projectzomboid.jar and stdlib.lua"
+                        .into(),
+                );
+            }
+        },
         (other, _) => return Err(format!("unknown profile: {other}")),
     };
     Ok(options)
@@ -163,6 +175,11 @@ fn execute(options: &Options) -> ExitCode {
     };
 
     let mut roots = options.roots.clone();
+    // Then the install's own media/lua folders, in the order the game loads them, so a module a
+    // --root holds shadows the game's own of that name.
+    if let Profile::Zomboid { game } = &options.profile {
+        roots.extend(kahlua_pz::game_roots(game));
+    }
     // `require` searches the roots given first and the script's own folder after them, as the
     // reference runner's `roots.add(script.getParent())` does.
     if let Source::Path(path) = &options.source {
@@ -178,8 +195,13 @@ fn execute(options: &Options) -> ExitCode {
     // Every worker's interrupt flag, for the deadline to raise. A worker adds its own as it starts.
     let interrupts: Mutex<Vec<Arc<AtomicBool>>> = Mutex::new(Vec::new());
     let finished = AtomicBool::new(false);
+    // The environment a worker starts from. A profile is a state of its own rather than something
+    // added to one: the game's Kahlua loads the install's own stdlib.lua in place of the embedded one.
+    let state = || match &options.profile {
+        Profile::Kahlua2 => Ok(Lua::new()),
+        Profile::Zomboid { game } => kahlua_pz::profile(game),
+    };
     let setup = |lua: &mut Lua, _worker: usize| -> Result<(), Error> {
-        apply_profile(lua, &options.profile)?;
         require.register(lua)?;
         if let Some(limit) = options.instructions {
             lua.set_instruction_limit(limit);
@@ -205,7 +227,7 @@ fn execute(options: &Options) -> ExitCode {
         if let Some(deadline) = options.deadline {
             scope.spawn(move || watchdog(deadline, watched, raised));
         }
-        let results = pool::run_streaming(options.workers, setup, &script, &options.args, move |_, line| {
+        let results = pool::run_streaming(options.workers, state, setup, &script, &options.args, move |_, line| {
             if streaming {
                 print_line(line);
             }
@@ -236,23 +258,6 @@ fn execute(options: &Options) -> ExitCode {
         }
     }
     ExitCode::from(exit_code(&results))
-}
-
-/// Gives a fresh state the environment a profile asks for. `pool::run` has already built upstream
-/// Kahlua's own, which is what `--profile kahlua2` wants.
-fn apply_profile(lua: &mut Lua, profile: &Profile) -> Result<(), Error> {
-    let _ = lua;
-    match profile {
-        Profile::Kahlua2 => Ok(()),
-        // THE PROJECT ZOMBOID PROFILE GOES HERE. `kahlua_pz::profile(game)` will describe the game's
-        // own Kahlua — its `stdlib.lua`, the globals it has and lacks, its seeded `ZombRand` — and
-        // applying it to `lua` is all this arm has to do. Until that crate lands the flag is
-        // refused rather than quietly ignored.
-        Profile::Zomboid { game } => Err(Error::runtime(format!(
-            "--profile pz is not wired up yet: kahlua-pz has no profile to apply for {}",
-            game.display()
-        ))),
-    }
 }
 
 /// `KAHLUA_PANIC=<message>` adds a global `panic()` that panics with that message.

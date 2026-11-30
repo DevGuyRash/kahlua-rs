@@ -219,8 +219,8 @@ fn arguments_the_binary_refuses_exit_sixty_four() {
         vec!["-e", "print(1)", "--workers", "0"],
         vec!["-e", "print(1)", "--deadline", "soon"],
         vec!["-e", "print(1)", "--profile", "lua51"],
-        vec!["-e", "print(1)", "--profile", "pz"],
         vec!["-e", "print(1)", "--game", "/games/pz"],
+        vec!["-e", "print(1)", "--profile", "pz", "--game", "/games/pz", "--root"],
         vec!["-e", "print(1)", "--jit"],
     ] {
         let output = kahlua(&args);
@@ -239,16 +239,88 @@ fn asking_for_help_prints_the_usage_and_exits_zero() {
     }
 }
 
-/// The spot where `kahlua_pz::profile` will be wired in says so, rather than running the upstream
-/// environment and calling it Project Zomboid's.
+/// `--profile pz` reads the install itself, so an install that is not there is the worker's error
+/// rather than the upstream environment under another name.
 #[test]
-fn the_zomboid_profile_says_it_is_not_wired_up_yet() {
-    let output = kahlua(&["-e", "print(1)", "--profile", "pz", "--game", "/games/pz"]);
+fn the_zomboid_profile_reads_the_install_it_is_given() {
+    let dir = workspace("pz");
+    let output = kahlua(&["-e", "print(1)", "--profile", "pz", "--game", dir.to_str().unwrap()]);
     assert_eq!(code(&output), 1, "{}", stderr(&output));
-    assert!(
-        stderr(&output).contains("--profile pz is not wired up yet"),
-        "{}",
-        stderr(&output)
+    assert!(stderr(&output).contains("stdlib.lua"), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "", "nothing of the script ran");
+
+    // An install the profile accepts is one holding its stdlib.lua; the state is then that one's,
+    // not the embedded one's.
+    write(&dir, "stdlib.lua", "function fromtheinstall() return 'yes' end");
+    let output = kahlua(&[
+        "-e",
+        "print(fromtheinstall()) print(type(serialize))",
+        "--profile",
+        "pz",
+        "--game",
+        dir.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "yes\nnil\n",
+        "the install's stdlib, not the embedded one"
     );
-    assert_eq!(stdout(&output), "");
+}
+
+/// With no `--game`, kahlua-pz looks for an install itself, and says what to do when it finds none.
+#[test]
+fn the_zomboid_profile_finds_the_install_or_says_how_to_name_it() {
+    let dir = workspace("pz-found");
+    write(&dir, "stdlib.lua", "found = 'the named install'");
+    std::fs::write(dir.join("projectzomboid.jar"), b"not really a jar").expect("write the jar");
+    let output = Command::new(KAHLUA)
+        .args(["-e", "print(found)", "--profile", "pz"])
+        .env("KAHLUA_PZ_GAME_DIR", &dir)
+        .output()
+        .expect("run the kahlua binary");
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(stdout(&output), "the named install\n");
+
+    let output = Command::new(KAHLUA)
+        .args(["-e", "print(1)", "--profile", "pz"])
+        .env("KAHLUA_PZ_GAME_DIR", dir.join("nowhere"))
+        .env("HOME", dir.join("nowhere"))
+        .output()
+        .expect("run the kahlua binary");
+    assert_eq!(code(&output), 64, "{}", stderr(&output));
+    assert!(stderr(&output).contains("KAHLUA_PZ_GAME_DIR"), "{}", stderr(&output));
+}
+
+/// The game's own media/lua folders are roots too, after the ones given.
+#[test]
+fn the_zomboid_profile_adds_the_installs_media_lua_folders() {
+    let dir = workspace("pz-roots");
+    write(&dir, "stdlib.lua", "");
+    write(&dir, "media/lua/shared/Mod/Thing.lua", "return 'from the install'");
+    write(&dir, "mine/Mod/Thing.lua", "return 'from my root'");
+    let script = write(&dir, "main.lua", "print(require('Mod/Thing'))");
+    let output = kahlua(&[
+        "run",
+        script.to_str().unwrap(),
+        "--profile",
+        "pz",
+        "--game",
+        dir.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(stdout(&output), "from the install\n");
+
+    let output = kahlua(&[
+        "run",
+        script.to_str().unwrap(),
+        "--root",
+        dir.join("mine").to_str().unwrap(),
+        "--profile",
+        "pz",
+        "--game",
+        dir.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(stdout(&output), "from my root\n", "a --root shadows the install");
 }
