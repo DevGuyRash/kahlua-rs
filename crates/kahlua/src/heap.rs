@@ -218,6 +218,12 @@ impl Heap {
     }
 
     pub fn intern(&mut self, text: &str) -> Result<StrRef, Error> {
+        // Text the heap already holds is the common case and needs no buffer: hashing and comparing
+        // both read the str where it lies. Only a string new to the heap is gathered into units.
+        let hash = LuaStr::hash(text.encode_utf16());
+        if let Some(reference) = self.interner.find(&self.strings, text.encode_utf16(), hash) {
+            return Ok(reference);
+        }
         self.intern_units(&text.encode_utf16().collect::<Vec<_>>())
     }
 

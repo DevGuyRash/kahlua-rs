@@ -63,6 +63,33 @@ fn number_to_string_matches_kahlua() {
     }
 }
 
+/// Nothing a double renders as comes near the buffer a rendering writes into, over every vector and
+/// every shape the layouts can take.
+#[test]
+fn a_rendering_fits_the_buffer_it_is_written_into() {
+    let mut longest = 0;
+    for &(bits, text) in dtoa_data::TO_STRING {
+        longest = longest.max(text.len());
+        assert!(
+            text.len() <= kahlua_java::MAX_NUMBER_TEXT,
+            "Double.toString of {} is {} bytes",
+            show(bits),
+            text.len()
+        );
+    }
+    for &(bits, text) in dtoa_data::NUMBER_TO_STRING {
+        longest = longest.max(text.len());
+        let mut out = [0u8; kahlua_java::MAX_NUMBER_TEXT];
+        let len = kahlua_java::write_number(f64::from_bits(bits), &mut out);
+        assert_eq!(&out[..len], text.as_bytes(), "numberToString of {}", show(bits));
+    }
+    // Room to spare, so a shape no vector covers cannot reach the end either.
+    assert!(
+        longest + 4 <= kahlua_java::MAX_NUMBER_TEXT,
+        "longest rendering is {longest}"
+    );
+}
+
 /// The significant digits of a Java rendering: its mantissa without the sign, the point, the
 /// exponent, and the zeros at either end that carry no significance.
 fn significant_digits(text: &str) -> usize {

@@ -4,13 +4,9 @@ use super::{
     ReturnTo, Vm,
     execute::{Args, CallStyle, Flow},
 };
-use kahlua_java::{number_to_string, strict, tonumber};
+use kahlua_java::{MAX_NUMBER_TEXT, strict, tonumber, write_number};
 
 use crate::{Error, StrRef, TableRef, Value, ValueType};
-
-/// An upper bound on the UTF-16 units a number prints as: Java's longest `Double.toString` output
-/// is `-1.2345678901234567E-308`, 24 units, and Kahlua's long form is shorter still.
-const MAX_NUMBER_UNITS: usize = 32;
 
 const MAX_INDEX_RECURSION: usize = 100;
 
@@ -189,9 +185,21 @@ impl Vm {
     pub(crate) fn raw_string(&mut self, value: Value) -> Result<Option<crate::StrRef>, Error> {
         match value {
             Value::Str(s) => Ok(Some(s)),
-            Value::Number(n) => self.heap.intern(&number_to_string(n)).map(Some),
+            Value::Number(n) => self.number_string(n).map(Some),
             _ => Ok(None),
         }
+    }
+
+    /// A number's text, interned. `tostring` and concatenation take every number through here, so
+    /// it renders into a buffer on the stack: nothing is allocated unless the text is new.
+    pub(crate) fn number_string(&mut self, number: f64) -> Result<crate::StrRef, Error> {
+        let mut text = [0u8; MAX_NUMBER_TEXT];
+        let len = write_number(number, &mut text);
+        let mut units = [0u16; MAX_NUMBER_TEXT];
+        for (unit, &byte) in units.iter_mut().zip(&text[..len]) {
+            *unit = u16::from(byte);
+        }
+        self.heap.intern_units(&units[..len])
     }
 
     /// KahluaThread.java:1013–1061. The interpreter loop runs this inline when both operands are
@@ -339,7 +347,7 @@ impl Vm {
             .chain([result])
             .map(|value| match value {
                 Value::Str(string) => self.heap.string(string).len(),
-                _ => MAX_NUMBER_UNITS,
+                _ => MAX_NUMBER_TEXT,
             })
             .sum::<usize>()
             * size_of::<u16>()
@@ -351,7 +359,11 @@ impl Vm {
         for value in self.active().stack[next..upper].iter().copied().chain([result]) {
             match value {
                 Value::Str(string) => buffer.extend(self.heap.string(string).units()),
-                Value::Number(number) => buffer.extend(number_to_string(number).encode_utf16()),
+                Value::Number(number) => {
+                    let mut text = [0u8; MAX_NUMBER_TEXT];
+                    let written = write_number(number, &mut text);
+                    buffer.extend(text[..written].iter().map(|&byte| u16::from(byte)));
+                }
                 _ => unreachable!("only strings and numbers fold without a metamethod"),
             }
         }

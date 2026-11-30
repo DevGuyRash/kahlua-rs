@@ -31,7 +31,7 @@ mod utf8;
 
 pub use cast::{double_hash_code, double_to_int, double_to_long, double_to_short, string_hash_code};
 pub use digits::char_digit;
-pub use dtoa::{double_to_string, number_to_string};
+pub use dtoa::{MAX_NUMBER_TEXT, double_to_string, number_to_string, write_number};
 pub use kahlua::{fmod, frexp, ipow, is_negative, ldexp, modf, round, tonumber};
 pub use parse::{parse_double, parse_int, parse_long};
 pub use random::{Random, SeedUniquifier};

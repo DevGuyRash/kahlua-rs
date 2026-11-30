@@ -48,6 +48,10 @@ impl Vm {
         };
     }
 
+    /// Cold and never inlined: it runs once in millions of instructions, and the interpreter loop
+    /// keeps its own state in registers across a call it is told to expect not to make.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn collect(&mut self) {
         let mut gray = Vec::new();
         gray.extend(self.pins.values().copied().map(Edge::Value));

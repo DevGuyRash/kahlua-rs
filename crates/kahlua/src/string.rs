@@ -41,6 +41,26 @@ impl LuaStr {
         })
     }
 
+    /// Whether this string is exactly these units.
+    ///
+    /// The interner compares every string it probes, so the representation is chosen once here
+    /// rather than once per unit, which [`Self::units`] cannot do.
+    pub(crate) fn is(&self, units: impl Iterator<Item = u16>) -> bool {
+        fn same<T: Copy>(held: &[T], units: impl Iterator<Item = u16>, widen: impl Fn(T) -> u16) -> bool {
+            let mut held = held.iter();
+            for unit in units {
+                if held.next().copied().map(&widen) != Some(unit) {
+                    return false;
+                }
+            }
+            held.next().is_none()
+        }
+        match &self.units {
+            Units::Latin1(bytes) => same(bytes, units, u16::from),
+            Units::Utf16(own) => same(own, units, |unit| unit),
+        }
+    }
+
     pub fn to_utf8_lossy(&self) -> String {
         char::decode_utf16(self.units())
             .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
@@ -87,7 +107,7 @@ impl Interner {
         let mut i = hash as usize & mask;
         while let Some(reference) = self.slots[i] {
             let string = arena.get(reference.into());
-            if string.hash == hash && string.units().eq(units.clone()) {
+            if string.hash == hash && string.is(units.clone()) {
                 return Some(reference);
             }
             i = (i + 1) & mask;

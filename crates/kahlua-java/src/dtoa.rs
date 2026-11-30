@@ -13,8 +13,45 @@
 //! `numberToString` sends every integral value below 1e14 down a path that never comes here.
 
 use core::cmp::Ordering;
+use core::fmt::Write;
 
 use crate::big::{Big, difference, term};
+
+/// The most bytes [`write_number`] or [`write_double`] writes. Java's longest `Double.toString` is
+/// `-2.2250738585072014E-308`, 24 bytes; Kahlua's long form and the plain decimal layouts are
+/// shorter, and `writes_within_the_buffer` holds every shape to this.
+pub const MAX_NUMBER_TEXT: usize = 32;
+
+/// A fixed ASCII buffer, so a number is rendered without allocating. Every layout here writes
+/// ASCII and nothing here writes past [`MAX_NUMBER_TEXT`].
+struct Buffer<'a> {
+    out: &'a mut [u8; MAX_NUMBER_TEXT],
+    len: usize,
+}
+
+impl Write for Buffer<'_> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let end = self.len + text.len();
+        let room = self.out.get_mut(self.len..end).ok_or(core::fmt::Error)?;
+        room.copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// The decimal digits of `n`, written into `digits` from the right; returns where they start.
+fn digits_of(n: u64, digits: &mut [u8; 20]) -> usize {
+    let mut n = n;
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            return at;
+        }
+    }
+}
 
 const FRAC_BITS: u32 = 52;
 const FRAC_MASK: u64 = (1 << FRAC_BITS) - 1;
@@ -25,30 +62,42 @@ const MAX_DIGITS: i32 = 17;
 
 /// `Double.toString(double)`.
 pub fn double_to_string(d: f64) -> String {
+    let mut text = [0u8; MAX_NUMBER_TEXT];
+    let len = write_double(d, &mut text);
+    owned(&text, len)
+}
+
+/// `Double.toString(double)` into a caller's buffer. Returns how many bytes it wrote, all ASCII.
+pub fn write_double(d: f64, out: &mut [u8; MAX_NUMBER_TEXT]) -> usize {
     let bits = d.to_bits();
     let negative = bits >> 63 != 0;
     let exp_field = ((bits >> FRAC_BITS) as i32) & EXP_MASK;
     let frac = bits & FRAC_MASK;
 
-    if exp_field == EXP_MASK {
+    let mut buffer = Buffer { out, len: 0 };
+    let written = if exp_field == EXP_MASK {
         if frac != 0 {
-            return "NaN".to_string();
+            buffer.write_str("NaN")
+        } else if negative {
+            buffer.write_str("-Infinity")
+        } else {
+            buffer.write_str("Infinity")
         }
-        return if negative {
-            "-Infinity".to_string()
-        } else {
-            "Infinity".to_string()
-        };
-    }
-    if exp_field == 0 && frac == 0 {
-        return if negative {
-            "-0.0".to_string()
-        } else {
-            "0.0".to_string()
-        };
-    }
-    let (significand, exponent) = shortest(exp_field, frac);
-    layout(negative, significand, exponent)
+    } else if exp_field == 0 && frac == 0 {
+        buffer.write_str(if negative { "-0.0" } else { "0.0" })
+    } else {
+        let (significand, exponent) = shortest(exp_field, frac);
+        layout(&mut buffer, negative, significand, exponent)
+    };
+    written.expect("a number's text fits in MAX_NUMBER_TEXT bytes");
+    buffer.len
+}
+
+/// The ASCII a `write_*` call left in a buffer, as a `String`.
+fn owned(text: &[u8; MAX_NUMBER_TEXT], len: usize) -> String {
+    core::str::from_utf8(&text[..len])
+        .expect("a number's text is ASCII")
+        .to_string()
 }
 
 /// `KahluaUtil.numberToString`: Lua's `tostring` for a number.
@@ -57,20 +106,43 @@ pub fn double_to_string(d: f64) -> String {
 /// below 1e14 as a Java `long` (so `tostring(3.0)` is `"3"`, and `tostring(-0.0)` is `"0"`), and leaves everything
 /// else to `Double.toString`.
 pub fn number_to_string(d: f64) -> String {
+    let mut text = [0u8; MAX_NUMBER_TEXT];
+    let len = write_number(d, &mut text);
+    owned(&text, len)
+}
+
+/// `KahluaUtil.numberToString` into a caller's buffer. Returns how many bytes it wrote, all ASCII.
+///
+/// A Lua program that prints or concatenates numbers does so through here, so the common shapes
+/// cost no allocation at all.
+pub fn write_number(d: f64, out: &mut [u8; MAX_NUMBER_TEXT]) -> usize {
     if d.is_nan() {
-        return "nan".to_string();
+        out[..3].copy_from_slice(b"nan");
+        return 3;
     }
     if d.is_infinite() {
         return if d.to_bits() >> 63 != 0 {
-            "-inf".to_string()
+            out[..4].copy_from_slice(b"-inf");
+            4
         } else {
-            "inf".to_string()
+            out[..3].copy_from_slice(b"inf");
+            3
         };
     }
     if d.floor() == d && d.abs() < 1e14 {
-        return crate::double_to_long(d).to_string();
+        let long = crate::double_to_long(d);
+        let mut digits = [0u8; 20];
+        let at = digits_of(long.unsigned_abs(), &mut digits);
+        let mut buffer = Buffer { out, len: 0 };
+        if long < 0 {
+            buffer.write_char('-').expect("a long's text fits");
+        }
+        buffer
+            .write_str(core::str::from_utf8(&digits[at..]).expect("digits are ASCII"))
+            .expect("a long's text fits");
+        return buffer.len;
     }
-    double_to_string(d)
+    write_double(d, out)
 }
 
 /// The decimals that read back as one double: `lower` and `upper` over the scale `2^scale`, each end included
@@ -250,45 +322,51 @@ fn compare_to_pow10(m: u64, e: i32, j: i32) -> Ordering {
 
 /// Java's layout: plain decimal with at least one fractional digit when the magnitude is in `[1e-3, 1e7)`,
 /// otherwise `d.dddE[-]n`.
-fn layout(negative: bool, significand: u64, exponent: i32) -> String {
-    let text = significand.to_string();
+fn layout<W: Write>(out: &mut W, negative: bool, significand: u64, exponent: i32) -> core::fmt::Result {
+    let mut digits = [0u8; 20];
+    let at = digits_of(significand, &mut digits);
+    let text = core::str::from_utf8(&digits[at..]).expect("digits are ASCII");
     let len = text.len() as i32;
     let point = exponent + len - 1;
-    let mut out = String::with_capacity(26);
     if negative {
-        out.push('-');
+        out.write_char('-')?;
     }
     if (-3..=6).contains(&point) {
         if exponent >= 0 {
-            out.push_str(&text);
+            out.write_str(text)?;
             for _ in 0..exponent {
-                out.push('0');
+                out.write_char('0')?;
             }
-            out.push_str(".0");
+            out.write_str(".0")?;
         } else if len > -exponent {
             let split = (len + exponent) as usize;
-            out.push_str(&text[..split]);
-            out.push('.');
-            out.push_str(&text[split..]);
+            out.write_str(&text[..split])?;
+            out.write_char('.')?;
+            out.write_str(&text[split..])?;
         } else {
-            out.push_str("0.");
+            out.write_str("0.")?;
             for _ in 0..(-exponent - len) {
-                out.push('0');
+                out.write_char('0')?;
             }
-            out.push_str(&text);
+            out.write_str(text)?;
         }
     } else {
-        out.push_str(&text[..1]);
-        out.push('.');
+        out.write_str(&text[..1])?;
+        out.write_char('.')?;
         if len > 1 {
-            out.push_str(&text[1..]);
+            out.write_str(&text[1..])?;
         } else {
-            out.push('0');
+            out.write_char('0')?;
         }
-        out.push('E');
-        out.push_str(&point.to_string());
+        out.write_char('E')?;
+        let mut exponent_digits = [0u8; 20];
+        if point < 0 {
+            out.write_char('-')?;
+        }
+        let at = digits_of(point.unsigned_abs().into(), &mut exponent_digits);
+        out.write_str(core::str::from_utf8(&exponent_digits[at..]).expect("digits are ASCII"))?;
     }
-    out
+    Ok(())
 }
 
 #[cfg(test)]
