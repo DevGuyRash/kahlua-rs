@@ -60,6 +60,7 @@ impl Lua {
             .expect("new heap has no memory limit");
         crate::stdlib::base::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::coroutine::register(&mut lua).expect("new heap has no memory limit");
+        crate::stdlib::table::register(&mut lua).expect("new heap has no memory limit");
         lua.vm.collect();
         lua
     }
