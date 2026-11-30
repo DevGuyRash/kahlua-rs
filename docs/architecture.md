@@ -74,7 +74,7 @@ Function environments are Lua 5.1's: every Lua closure has an `env` table; `getf
 
 Errors: a runtime error carries a `Value` (usually a string `chunk:line: message`, positioned as Kahlua positions it) and a stack trace string built as Kahlua's `KahluaThread` builds `stackTrace`. `pcall` catches; `error(v, level)` raises any value. Error messages follow Kahlua's wording exactly (for example `attempted index of non-table`, `bad argument #1 to 'sub' (string expected, got nil)`), because programs compare them.
 
-Coroutines: `coroutine.create`, `resume`, `yield`, `status`, `running`, and `wrap` (from `stdlib.lua`), with Kahlua's semantics, including yielding across `pcall`. Yielding across a native function that called back into Lua is an error, as in Kahlua.
+Coroutines: `coroutine.create`, `resume`, `yield`, `status`, `running`, and `wrap` (from `stdlib.lua`), with Kahlua's semantics. A coroutine cannot yield across `pcall` (it fails with Kahlua's "Can not yield" error, as `testsuite/lua/coroutine.lua` checks), nor across a native function that called back into Lua.
 
 ## Native functions
 
