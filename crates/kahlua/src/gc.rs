@@ -32,13 +32,19 @@ impl Vm {
         self.heap.threshold = 0;
     }
 
-    /// Sizes the next pause: nothing at all while stress or a request is outstanding, else the live
-    /// heap, which lets the heap double between collections.
+    /// Sizes the next pause: nothing at all while stress or a request is outstanding, else twice the
+    /// live heap, which lets the heap treble between collections.
+    ///
+    /// Under a memory limit the pause decides where that limit falls, since the bytes a collection
+    /// has not yet reclaimed count against it. So a state with a limit keeps the pause it had, one
+    /// live heap, and the limit is reached in exactly the same place as before.
     pub(crate) fn pause(&mut self) {
         self.heap.threshold = if self.stress || self.collect_requested {
             0
-        } else {
+        } else if self.heap.limit.is_some() {
             self.heap.bytes.max(MIN_PAUSE)
+        } else {
+            self.heap.bytes.saturating_mul(2).max(MIN_PAUSE)
         };
     }
 

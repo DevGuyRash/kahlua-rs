@@ -328,6 +328,9 @@ impl Lua {
     /// Limits accounted live VM storage in bytes. Pass `None` to remove the limit.
     pub fn set_memory_limit(&mut self, bytes: impl Into<Option<usize>>) {
         self.vm.heap.limit = bytes.into();
+        // A limited state collects more often, so that the bytes a collection has not yet reclaimed
+        // do not decide where the limit falls.
+        self.vm.pause();
     }
 
     pub fn set_instruction_limit(&mut self, limit: impl Into<Option<u64>>) {
