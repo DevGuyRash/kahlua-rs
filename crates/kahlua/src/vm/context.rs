@@ -31,7 +31,7 @@ impl Ctx<'_> {
         if n == 0 || n > self.nargs() {
             Value::Nil
         } else {
-            self.vm.active().stack[self.base + n - 1]
+            self.vm.stack[self.base + n - 1]
         }
     }
 
@@ -40,19 +40,14 @@ impl Ctx<'_> {
         // write take one reading of the coroutine and a push, where `stack_resize` would take
         // three readings and grow the stack a slot at a time.
         let (slack, len) = {
-            let co = self.vm.active();
-            (co.frames.last().map_or(0, |frame| frame.slack), co.stack.len())
+            let co = self.vm.heap.coroutines.get(self.vm.current.into());
+            (co.frames.last().map_or(0, |frame| frame.slack), self.vm.stack.len())
         };
         if len + 1 + slack > self.vm.max_stack {
             return Err(Error::of(crate::ErrorKind::StackOverflow, "Stack overflow"));
         }
         self.vm.heap.charge_stack(size_of::<Value>())?;
-        self.vm
-            .heap
-            .coroutines
-            .get_mut(self.vm.current.into())
-            .stack
-            .push(value);
+        self.vm.stack.push(value);
         Ok(())
     }
 
@@ -67,22 +62,17 @@ impl Ctx<'_> {
     /// value by pushing it once and overwriting that slot each time round a loop, rather than
     /// pushing a slot per iteration.
     pub fn pushed(&self) -> usize {
-        self.vm.active().stack.len() - self.top
+        self.vm.stack.len() - self.top
     }
 
     /// A value this native pushed, read back after a call that may have collected.
     pub fn pushed_at(&self, index: usize) -> Value {
-        self.vm
-            .active()
-            .stack
-            .get(self.top + index)
-            .copied()
-            .unwrap_or(Value::Nil)
+        self.vm.stack.get(self.top + index).copied().unwrap_or(Value::Nil)
     }
 
     pub fn replace_pushed(&mut self, index: usize, value: Value) -> Result<(), Error> {
         let at = self.top + index;
-        if at >= self.vm.active().stack.len() {
+        if at >= self.vm.stack.len() {
             return Err(Error::runtime("invalid pushed value index"));
         }
         self.vm.set(at, value);
@@ -107,7 +97,7 @@ impl Ctx<'_> {
     /// Writes slot `index` of this call's own area, counted from zero: `LuaCallFrame.set`.
     pub fn set_slot(&mut self, index: usize, value: Value) -> Result<(), Error> {
         let at = self.base + index;
-        if at >= self.vm.active().stack.len() {
+        if at >= self.vm.stack.len() {
             return Err(Error::runtime("invalid result index"));
         }
         self.vm.set(at, value);

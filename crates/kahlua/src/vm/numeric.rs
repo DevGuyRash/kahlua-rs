@@ -74,7 +74,7 @@ impl Binding {
             Self::Global(i) => vm.heap.rawget(closure.env, proto.constants[i]),
             Self::Upvalue(i) => match *vm.heap.upvalues.get(closure.upvalues[i].into()) {
                 UpValue::Closed(v) => v,
-                UpValue::Open(co, i) => vm.co(co).stack[i],
+                UpValue::Open(co, i) => vm.stack_value(co, i),
             },
         };
         let Value::Function(f) = held else { return None };

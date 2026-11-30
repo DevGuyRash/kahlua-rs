@@ -201,6 +201,9 @@ pub(crate) struct Vm {
     pub names: Box<[crate::StrRef]>,
     pub main: CoRef,
     pub current: CoRef,
+    /// The running coroutine's value stack, held here rather than in its arena slot while it runs, so
+    /// a register is one field away. `switch_to` swaps it with the heap's copy.
+    pub(crate) stack: Vec<Value>,
     pub pins: std::collections::HashMap<u64, Value>,
     pub oom: Value,
     pub empty: Value,
@@ -238,6 +241,36 @@ impl Vm {
         self.heap.coroutines.get_mut(self.current.into())
     }
 
+    /// Makes `co` the running coroutine: the running one's value stack goes back to its arena slot and
+    /// `co`'s comes out into `self.stack`.
+    pub(crate) fn switch_to(&mut self, co: CoRef) {
+        if co == self.current {
+            return;
+        }
+        let running = std::mem::take(&mut self.stack);
+        self.heap.coroutines.get_mut(self.current.into()).stack = running;
+        self.stack = std::mem::take(&mut self.heap.coroutines.get_mut(co.into()).stack);
+        self.current = co;
+    }
+
+    /// The value at `index` of `co`'s stack, wherever that stack is held.
+    pub(crate) fn stack_value(&self, co: CoRef, index: usize) -> Value {
+        if co == self.current {
+            self.stack[index]
+        } else {
+            self.co(co).stack[index]
+        }
+    }
+
+    /// Writes the value at `index` of `co`'s stack, wherever that stack is held.
+    pub(crate) fn set_stack_value(&mut self, co: CoRef, index: usize, value: Value) {
+        if co == self.current {
+            self.stack[index] = value;
+        } else {
+            self.heap.coroutines.get_mut(co.into()).stack[index] = value;
+        }
+    }
+
     fn frame(&self) -> Frame {
         *self.active().frames.last().expect("executing coroutine has a frame")
     }
@@ -256,8 +289,8 @@ impl Vm {
         // current length both come from the active coroutine, so read them
         // together: resolving it in the arena is the dear part of a resize this small.
         let (slack, old_len) = {
-            let co = self.active();
-            (co.frames.last().map_or(0, |frame| frame.slack), co.stack.len())
+            let co = self.heap.coroutines.get(self.current.into());
+            (co.frames.last().map_or(0, |frame| frame.slack), self.stack.len())
         };
         if len + slack > self.max_stack {
             return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
@@ -265,14 +298,13 @@ impl Vm {
         self.heap
             .charge_stack(len.saturating_sub(old_len) * size_of::<Value>())?;
         self.heap.bytes -= old_len.saturating_sub(len) * size_of::<Value>();
-        self.active_mut().stack.resize(len, Value::Nil);
+        self.stack.resize(len, Value::Nil);
         Ok(())
     }
 
     fn stack_truncate(&mut self, len: usize) {
-        let co = self.heap.coroutines.get_mut(self.current.into());
-        let old_len = co.stack.len();
-        co.stack.truncate(len);
+        let old_len = self.stack.len();
+        self.stack.truncate(len);
         self.heap.bytes -= old_len.saturating_sub(len) * size_of::<Value>();
     }
 
@@ -289,7 +321,7 @@ impl Vm {
             if index < base {
                 break;
             }
-            let value = self.active().stack[index];
+            let value = self.stack[index];
             *self.heap.upvalues.get_mut(reference.into()) = UpValue::Closed(value);
             self.active_mut().open.pop();
             self.heap.bytes -= OPEN_UPVALUE_BYTES;

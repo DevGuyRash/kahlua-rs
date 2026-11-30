@@ -56,6 +56,8 @@ impl Vm {
         let mut gray = Vec::new();
         gray.extend(self.pins.values().copied().map(Edge::Value));
         gray.extend(self.pending_args.iter().copied().map(Edge::Value));
+        // The running coroutine's stack lives in the VM while it runs, not in its arena slot.
+        gray.extend(self.stack.iter().copied().map(Edge::Value));
         gray.extend(
             self.metatables
                 .iter()

@@ -337,7 +337,7 @@ impl Vm {
 
     /// An upper bound, in bytes, on the buffer [`Self::join`] will build.
     fn join_bytes(&self, next: usize, upper: usize, result: Value) -> usize {
-        self.active().stack[next..upper]
+        self.stack[next..upper]
             .iter()
             .copied()
             .chain([result])
@@ -352,7 +352,7 @@ impl Vm {
     /// Folds a run of strings and numbers into one interned string, as Kahlua's `StringBuffer` does.
     fn join(&mut self, next: usize, upper: usize, result: Value, units: usize) -> Result<crate::StrRef, Error> {
         let mut buffer = Vec::with_capacity(units);
-        for value in self.active().stack[next..upper].iter().copied().chain([result]) {
+        for value in self.stack[next..upper].iter().copied().chain([result]) {
             match value {
                 Value::Str(string) => buffer.extend(self.heap.string(string).units()),
                 Value::Number(number) => {

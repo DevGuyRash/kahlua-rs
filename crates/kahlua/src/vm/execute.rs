@@ -91,7 +91,7 @@ impl Vm {
         }
         let co = self.current;
         let depth = self.active().frames.len();
-        let start = self.active().stack.len();
+        let start = self.stack.len();
         self.native_depth += 1;
         // The callee keeps only the parameters it declares, so root the whole slice: a caller may
         // hold a value it passed, and the callee may reach a safe point.
@@ -104,7 +104,7 @@ impl Vm {
             if self.collect_requested {
                 self.collect();
             }
-            self.active().stack[start..].to_vec()
+            self.stack[start..].to_vec()
         });
         self.pending_args.truncate(anchor);
         self.native_depth -= 1;
@@ -173,7 +173,7 @@ impl Vm {
         // own area, which a tail call hands to its callee; `taking_over` is where that caller was
         // returning to, which only a Lua callee inherits.
         let (caller_slack, caller_base, previous, taking_over, highest_open, old_len, frames) = {
-            let co = self.active();
+            let co = self.heap.coroutines.get(self.current.into());
             let caller = co.frames.last();
             let of_caller = || caller.expect("a tail call has a frame");
             (
@@ -185,7 +185,7 @@ impl Vm {
                 }),
                 replacing.then(|| of_caller().return_to),
                 co.open.last().map(|&(index, _)| index),
-                co.stack.len(),
+                self.stack.len(),
                 co.frames.len(),
             )
         };
@@ -237,9 +237,9 @@ impl Vm {
         if let Some(return_to) = taking_over {
             to = return_to;
         }
-        let co = self.active_mut();
+        let co = self.heap.coroutines.get_mut(self.current.into());
         if end > old_len {
-            co.stack.resize(end, Value::Nil);
+            self.stack.resize(end, Value::Nil);
         }
 
         // Tail calls reuse the caller's area. Move the arguments before clearing any registers.
@@ -248,23 +248,23 @@ impl Vm {
         let dst = start + usize::from(receiver.is_some() && kept > 0);
         if real_count != 0 {
             match args {
-                Args::Slice(values) => co.stack[dst..dst + real_count].copy_from_slice(&values[..real_count]),
-                Args::Stack(src, _) => co.stack.copy_within(src..src + real_count, dst),
+                Args::Slice(values) => self.stack[dst..dst + real_count].copy_from_slice(&values[..real_count]),
+                Args::Stack(src, _) => self.stack.copy_within(src..src + real_count, dst),
             }
         }
         if let Some(receiver) = receiver.filter(|_| kept > 0) {
-            co.stack[start] = receiver;
+            self.stack[start] = receiver;
         }
         if extras > 0 {
-            co.stack[start..start + kept].rotate_left(params);
+            self.stack[start..start + kept].rotate_left(params);
         }
         // The resize above already nils everything past the old length, so clear only the registers
         // that still hold what an earlier frame left in them.
         let stale = end.min(old_len);
         if stale > start + kept {
-            co.stack[start + kept..stale].fill(Value::Nil);
+            self.stack[start + kept..stale].fill(Value::Nil);
         }
-        co.stack.truncate(end);
+        self.stack.truncate(end);
 
         // Kahlua's synchronous metamethod and iterator calls establish a yield boundary, and so does
         // `pcall`: `KahluaThread.pcall(int)` runs `call(nArguments)`, which pushes the callee with
@@ -310,7 +310,7 @@ impl Vm {
             }
             let result = if self.active().frames.is_empty() {
                 self.safe_point();
-                let len = self.active().stack.len();
+                let len = self.stack.len();
                 self.complete_resume(0, len, 0)
             } else if self.frame_kind() == FrameKind::Lua {
                 self.run_lua_frame()
@@ -340,7 +340,7 @@ impl Vm {
                             };
                             self.active_mut().parent = None;
                             self.stack_truncate(0);
-                            self.current = parent;
+                            self.switch_to(parent);
                             continue;
                         }
                         let value = self.coroutine_error(&error);
@@ -348,7 +348,7 @@ impl Vm {
                         let parent = self.active().parent.expect("active coroutine has a resumer");
                         self.active_mut().parent = None;
                         self.stack_truncate(0);
-                        self.current = parent;
+                        self.switch_to(parent);
                         match self.finish_slice(&[Value::Bool(false), value, trace]) {
                             Ok(()) => break,
                             Err(next) => {
@@ -408,7 +408,6 @@ impl Vm {
                     Ret::Values(count) | Ret::Yield(count) => count,
                 };
                 let start = self
-                    .active()
                     .stack
                     .len()
                     .checked_sub(count)
@@ -427,7 +426,7 @@ impl Vm {
             }
             NativeCode::ProtectedCall => {
                 self.active_mut().frames.last_mut().unwrap().kind = FrameKind::Protected;
-                let fun = self.active().stack.get(frame.base).copied().unwrap_or(Value::Nil);
+                let fun = self.stack.get(frame.base).copied().unwrap_or(Value::Nil);
                 self.start_call(
                     fun,
                     Args::Stack(
@@ -443,7 +442,7 @@ impl Vm {
     }
 
     fn resume(&mut self, frame: Frame) -> Result<(), Error> {
-        let target = self.active().stack.get(frame.base).copied().unwrap_or(Value::Nil);
+        let target = self.stack.get(frame.base).copied().unwrap_or(Value::Nil);
         let co = match target {
             Value::Thread(co) => co,
             Value::Nil => return Err(Error::runtime("missing argument #1to 'resume'")),
@@ -455,10 +454,10 @@ impl Vm {
                 "Can not resume coroutine that is in status: {status}"
             )));
         }
-        let args = self.active().stack[frame.base + 1..frame.top].to_vec();
+        let args = self.stack[frame.base + 1..frame.top].to_vec();
         let parent = self.current;
         self.active_mut().frames.last_mut().unwrap().kind = FrameKind::Resume;
-        self.current = co;
+        self.switch_to(co);
         self.active_mut().parent = Some(parent);
         // CoroutineLib.java:118–121 makes room for the arguments in the resumer's own frame, so a
         // failure to make room is raised in the resumer and the coroutine stays suspended. Making
@@ -481,11 +480,11 @@ impl Vm {
         } else {
             let to = self.active().suspended.expect("suspended coroutine has a continuation");
             // The suspended native's result area was removed when it yielded.
-            let start = self.active().stack.len();
+            let start = self.stack.len();
             match self.stack_resize(start + args.len()) {
                 Ok(()) => {
                     self.active_mut().suspended = None;
-                    self.active_mut().stack[start..].copy_from_slice(&args);
+                    self.stack[start..].copy_from_slice(&args);
                     Ok(Some((to, start)))
                 }
                 Err(error) => Err(error),
@@ -496,7 +495,7 @@ impl Vm {
             Ok(Some((to, start))) => self.deliver(to, start, args.len(), start),
             Err(error) => {
                 self.active_mut().parent = None;
-                self.current = parent;
+                self.switch_to(parent);
                 self.active_mut().frames.last_mut().unwrap().kind = FrameKind::Native;
                 Err(error)
             }
@@ -506,11 +505,11 @@ impl Vm {
     fn complete_resume(&mut self, start: usize, count: usize, keep: usize) -> Result<(), Error> {
         let mut values = Vec::with_capacity(count + 1);
         values.push(Value::Bool(true));
-        values.extend_from_slice(&self.active().stack[start..start + count]);
+        values.extend_from_slice(&self.stack[start..start + count]);
         let parent = self.active().parent.expect("active coroutine has a resumer");
         self.active_mut().parent = None;
         self.stack_truncate(keep);
-        self.current = parent;
+        self.switch_to(parent);
         self.finish_slice(&values)
     }
 
@@ -519,7 +518,7 @@ impl Vm {
         let start = frame.start;
         let end = start + values.len();
         self.stack_resize(end)?;
-        self.active_mut().stack[start..end].copy_from_slice(values);
+        self.stack[start..end].copy_from_slice(values);
         self.deliver(frame.return_to, start, values.len(), start)
     }
 
@@ -530,8 +529,8 @@ impl Vm {
                 ReturnTo::Tail => continue,
                 ReturnTo::Protected => {
                     let dest = self.frame().base;
-                    self.active_mut().stack.copy_within(start..start + count, dest + 1);
-                    self.active_mut().stack[dest] = Value::Bool(true);
+                    self.stack.copy_within(start..start + count, dest + 1);
+                    self.stack[dest] = Value::Bool(true);
                     start = dest;
                     count += 1;
                 }
@@ -544,22 +543,18 @@ impl Vm {
         // Only the single-value destinations want the first result, and the one a Lua call returns
         // to (`Registers`) is the hot one, so reading it is left to the arms that use it.
         let first = |vm: &Self| {
-            if count == 0 {
-                Value::Nil
-            } else {
-                vm.active().stack[start]
-            }
+            if count == 0 { Value::Nil } else { vm.stack[start] }
         };
         match to {
             ReturnTo::Boundary => {
-                self.active_mut().stack.copy_within(start..start + count, clear_from);
+                self.stack.copy_within(start..start + count, clear_from);
                 self.stack_truncate(clear_from + count);
             }
             ReturnTo::Tail => self.finish(start, count)?,
             ReturnTo::Protected => {
                 let dest = self.frame().base;
-                self.active_mut().stack.copy_within(start..start + count, dest + 1);
-                self.active_mut().stack[dest] = Value::Bool(true);
+                self.stack.copy_within(start..start + count, dest + 1);
+                self.stack[dest] = Value::Bool(true);
                 self.finish(dest, count + 1)?;
             }
             ReturnTo::Registers { dest, count: wanted } => {
@@ -608,9 +603,9 @@ impl Vm {
         // and dropping the stack are written out here rather than left to `stack_resize`, which
         // would be another two readings for a frame whose numbers are already in hand.
         let (base, registers, slack, old_len) = {
-            let co = self.active();
+            let co = self.heap.coroutines.get(self.current.into());
             let frame = co.frames.last().expect("a call returns into a frame");
-            (frame.base, frame.registers, frame.slack, co.stack.len())
+            (frame.base, frame.registers, frame.slack, self.stack.len())
         };
         let fixed = base + registers;
         let n = wanted.unwrap_or(count);
@@ -623,18 +618,18 @@ impl Vm {
             .charge_stack(len.saturating_sub(old_len) * size_of::<Value>())?;
         self.heap.bytes -= old_len.saturating_sub(len) * size_of::<Value>();
         let copied = count.min(n);
-        let co = self.active_mut();
+        let co = self.heap.coroutines.get_mut(self.current.into());
         // The results may lie above where they are going, so make room before moving them.
         if len > old_len {
-            co.stack.resize(len, Value::Nil);
+            self.stack.resize(len, Value::Nil);
         }
-        co.stack.copy_within(start..start + copied, dest);
+        self.stack.copy_within(start..start + copied, dest);
         // Resizing already nilled everything past the old length.
         let stale = len.min(old_len);
         if stale > dest + copied {
-            co.stack[dest + copied..stale].fill(Value::Nil);
+            self.stack[dest + copied..stale].fill(Value::Nil);
         }
-        co.stack.truncate(len);
+        self.stack.truncate(len);
         co.frames.last_mut().unwrap().top = if wanted.is_some() { fixed } else { end };
         Ok(())
     }
@@ -705,17 +700,17 @@ impl Vm {
     }
 
     pub(super) fn get(&self, index: usize) -> Value {
-        self.active().stack[index]
+        self.stack[index]
     }
 
     pub(super) fn set(&mut self, index: usize, value: Value) {
-        self.active_mut().stack[index] = value;
+        self.stack[index] = value;
     }
 
     /// The executing coroutine's value stack. One arena access serves a whole instruction.
     #[inline]
     fn registers(&mut self) -> &mut Vec<Value> {
-        &mut self.heap.coroutines.get_mut(self.current.into()).stack
+        &mut self.stack
     }
 
     /// Everything the loop reads for every instruction of one Lua frame, taken from the heap once
@@ -761,19 +756,19 @@ impl Vm {
     /// A single-result numeric call or select can write directly into the caller. Keep the
     /// ordinary frame whenever a limit, an open capture, or a collection could observe it.
     fn intrinsic(&mut self, dest: usize, nargs: usize, function: FnRef) -> Option<usize> {
-        let co = self.active();
+        let co = self.heap.coroutines.get(self.current.into());
         let caller = co.frames.last()?;
         let fixed = caller.base + caller.registers;
         if self.heap.limit.is_some()
             || co.frames.len() >= self.max_frames
             || self.heap.allocated >= self.heap.threshold
-            || co.stack.len() < fixed
+            || self.stack.len() < fixed
             || fixed + caller.slack > self.max_stack
             || co.open.last().is_some_and(|&(index, _)| index >= dest)
         {
             return None;
         }
-        let args = co.stack.get(dest + 1..dest + 1 + nargs)?;
+        let args = self.stack.get(dest + 1..dest + 1 + nargs)?;
         let (value, steps) = if function.is_native() {
             let (value, pushed) = match (self.heap.native(function).code, args.first()?) {
                 (NativeCode::UnaryMath { eval, .. }, Value::Number(x)) => (Value::Number(eval(*x)), 1),
@@ -807,10 +802,10 @@ impl Vm {
         };
         self.remaining = self.remaining.saturating_sub(steps as u64);
         let co = self.heap.coroutines.get_mut(self.current.into());
-        self.heap.bytes -= (co.stack.len() - fixed) * size_of::<Value>();
-        co.stack.truncate(fixed);
-        co.stack[dest] = value;
-        co.stack[dest + 1..].fill(Value::Nil);
+        self.heap.bytes -= (self.stack.len() - fixed) * size_of::<Value>();
+        self.stack.truncate(fixed);
+        self.stack[dest] = value;
+        self.stack[dest + 1..].fill(Value::Nil);
         co.frames.last_mut().unwrap().top = fixed;
         Some(fixed)
     }
@@ -846,7 +841,7 @@ impl Vm {
             self.safe_point();
             let proto = self.heap.protos.get(window.proto.into());
             let constants = &proto.constants;
-            let stack = &mut self.heap.coroutines.get_mut(window.co.into()).stack;
+            let stack = &mut self.stack;
             // These operations cannot allocate or change frames. Borrow their registers and
             // bytecode once per sequence. Stress collection still runs before each instruction.
             let i = loop {
@@ -1008,14 +1003,14 @@ impl Vm {
                     let upvalue = *self.heap.upvalues.get(reference.into());
                     if opcode == OP_GETUPVAL {
                         let value = match upvalue {
-                            UpValue::Open(co, index) => self.co(co).stack[index],
+                            UpValue::Open(co, index) => self.stack_value(co, index),
                             UpValue::Closed(value) => value,
                         };
                         self.registers()[ra] = value;
                     } else {
                         let value = self.get(ra);
                         match upvalue {
-                            UpValue::Open(co, index) => self.heap.coroutines.get_mut(co.into()).stack[index] = value,
+                            UpValue::Open(co, index) => self.set_stack_value(co, index, value),
                             UpValue::Closed(_) => {
                                 *self.heap.upvalues.get_mut(reference.into()) = UpValue::Closed(value);
                             }
@@ -1069,7 +1064,7 @@ impl Vm {
                     // anyway (KahluaThread.java:339), landing past the frame in Java's object stack
                     // where the slot reads as null. So a slot this frame does not have reads as nil,
                     // and the missing `__unm` then raises "tried to call nil" as Kahlua does.
-                    let value = self.active().stack.get(rb!(i)).copied().unwrap_or(Value::Nil);
+                    let value = self.stack.get(rb!(i)).copied().unwrap_or(Value::Nil);
                     if let Some(number) = self.raw_number(value) {
                         self.registers()[ra] = Value::Number(self.dialect.negate(number));
                     } else {
@@ -1215,14 +1210,14 @@ impl Vm {
                     let variable = b(i) == 0;
                     let count = if variable { available } else { b(i) as usize - 1 };
                     let end = ra + count;
-                    if end > self.active().stack.len() {
+                    if end > self.stack.len() {
                         self.stack_resize(end)?;
                     }
                     let start = window.start;
                     let copied = count.min(available);
-                    let co = self.active_mut();
-                    co.stack.copy_within(start..start + copied, ra);
-                    co.stack[ra + copied..end].fill(Value::Nil);
+                    let co = self.heap.coroutines.get_mut(self.current.into());
+                    self.stack.copy_within(start..start + copied, ra);
+                    self.stack[ra + copied..end].fill(Value::Nil);
                     if variable {
                         co.frames.last_mut().unwrap().top = end;
                         window.top = end;
