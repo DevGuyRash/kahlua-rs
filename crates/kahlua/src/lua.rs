@@ -9,6 +9,12 @@ use crate::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pin(u64);
 
+impl Default for Lua {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Resolves the Java classpath resource names requested by `bytecodeloader`.
 pub type BytecodeLoader = fn(&str) -> Result<Option<Proto>, Error>;
 
@@ -69,6 +75,27 @@ impl Lua {
         crate::stdlib::os::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::table::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::compiler::register(&mut lua).expect("new heap has no memory limit");
+        lua.vm.collect();
+        lua
+    }
+
+    /// The whole upstream environment: every library `new_bare` registers, and then Kahlua's two Lua sources,
+    /// which is what `J2SEPlatform.setupEnvironment` finishes with. `stdlib.lua` defines `assert`, `ipairs`,
+    /// `pairs`, `table.sort`, `string.len`, `string.rep`, `string.gmatch`, `math.max`, `math.min`,
+    /// `math.random`, `math.randomseed` and `coroutine.wrap`; `serialize.lua` defines the serializer.
+    pub fn new() -> Self {
+        let mut lua = Self::new_bare();
+        let sources = [
+            ("stdlib.lua", include_str!("stdlib.lua")),
+            ("serialize.lua", include_str!("serialize.lua")),
+        ];
+        for (name, source) in sources {
+            let chunk = lua
+                .load(source, name)
+                .unwrap_or_else(|error| panic!("the embedded {name} compiles: {error}"));
+            lua.call(chunk, &[])
+                .unwrap_or_else(|error| panic!("the embedded {name} runs: {error}"));
+        }
         lua.vm.collect();
         lua
     }
