@@ -21,8 +21,12 @@
 
 mod big;
 mod cast;
+mod digits;
 mod dtoa;
+mod parse;
 pub mod strict;
 
 pub use cast::{double_hash_code, double_to_int, double_to_long, double_to_short, string_hash_code};
+pub use digits::char_digit;
 pub use dtoa::{double_to_string, number_to_string};
+pub use parse::{parse_double, parse_int, parse_long};
