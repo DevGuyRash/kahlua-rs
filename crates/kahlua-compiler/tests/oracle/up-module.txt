@@ -1,0 +1,4 @@
+F 0
+N @up-module
+H params=0 vararg=1 upvals=0 stack=2 ncode=1 nconst=0 nproto=0
+I 0 1 8388638

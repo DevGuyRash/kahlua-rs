@@ -151,4 +151,6 @@ fn every_chunk_matches_the_listing_kahlua_itself_produces() {
         checked += 1;
     }
     assert!(checked > 70, "only {checked} chunks were checked");
+    // A listing left behind by a chunk that is gone would otherwise sit here unread.
+    assert_eq!(checked, listings, "there is a listing for every chunk and no more");
 }

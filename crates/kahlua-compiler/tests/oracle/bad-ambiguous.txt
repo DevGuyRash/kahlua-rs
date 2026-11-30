@@ -1,0 +1,1 @@
+E @bad-ambiguous:3: ambiguous syntax (function call x new statement) near `(`

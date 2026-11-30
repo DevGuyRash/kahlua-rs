@@ -1,0 +1,24 @@
+F 0
+N @up-tableindex
+H params=0 vararg=1 upvals=0 stack=2 ncode=4 nconst=1 nproto=1
+I 0 1 5
+I 1 7 100
+I 2 1 16793628
+I 3 7 8388638
+K 0 str 8 74 65 73 74 43 61 6c 6c
+F 0.0
+N @up-tableindex
+H params=0 vararg=0 upvals=0 stack=5 ncode=9 nconst=4 nproto=0
+I 0 2 10
+I 1 3 65
+I 2 3 16513
+I 3 3 32961
+I 4 3 2147500128
+I 5 4 33619977
+I 6 5 37797897
+I 7 3 2147418207
+I 8 7 8388638
+K 0 num 3ff0000000000000
+K 1 num 416312d000000000
+K 2 num 40c3880000000000
+K 3 nil

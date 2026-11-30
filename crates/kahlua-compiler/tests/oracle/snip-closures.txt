@@ -1,0 +1,110 @@
+F 0
+N @snip-closures
+H params=0 vararg=1 upvals=0 stack=12 ncode=20 nconst=1 nproto=5
+I 0 1 1
+I 1 13 100
+I 2 13 0
+I 3 17 16548
+I 4 17 16777216
+I 5 18 25166019
+I 6 19 32996
+I 7 19 25165824
+I 8 20 257
+I 9 21 49508
+I 10 21 33554432
+I 11 22 65956
+I 12 22 33554432
+I 13 23 8389056
+I 14 23 16777728
+I 15 23 25166400
+I 16 23 41943680
+I 17 23 50332352
+I 18 23 50332126
+I 19 23 8388638
+K 0 num 0
+F 0.0
+N @snip-closures
+H params=1 vararg=0 upvals=1 stack=3 ncode=7 nconst=1 nproto=1
+I 0 3 4194380
+I 1 11 164
+I 2 11 8388608
+I 3 11 4
+I 4 11 0
+I 5 12 16777374
+I 6 13 8388638
+K 0 num 3ff0000000000000
+F 0.0.0
+N @snip-closures
+H params=1 vararg=0 upvals=3 stack=3 ncode=10 nconst=0 nproto=1
+I 0 5 68
+I 1 5 8388684
+I 2 9 164
+I 3 9 8388612
+I 4 9 16777220
+I 5 9 4
+I 6 9 0
+I 7 9 8388608
+I 8 10 16777374
+I 9 11 8388638
+F 0.0.0.0
+N @snip-closures
+H params=0 vararg=0 upvals=5 stack=2 ncode=14 nconst=1 nproto=0
+I 0 7 4
+I 1 7 4194316
+I 2 7 8
+I 3 8 8388612
+I 4 8 16777284
+I 5 8 16396
+I 6 8 25165892
+I 7 8 16396
+I 8 8 33554500
+I 9 8 16396
+I 10 8 68
+I 11 8 16396
+I 12 8 16777246
+I 13 9 8388638
+K 0 num 3ff0000000000000
+F 0.1
+N @snip-closures
+H params=1 vararg=0 upvals=1 stack=3 ncode=10 nconst=2 nproto=0
+I 0 15 4194329
+I 1 15 2147500054
+I 2 15 65
+I 3 15 16777310
+I 4 16 68
+I 5 16 4210829
+I 6 16 16810076
+I 7 16 16460
+I 8 16 16777310
+I 9 17 8388638
+K 0 num 0
+K 1 num 3ff0000000000000
+F 0.2
+N @snip-closures
+H params=1 vararg=0 upvals=1 stack=3 ncode=10 nconst=2 nproto=0
+I 0 19 4194328
+I 1 19 2147500054
+I 2 19 16449
+I 3 19 16777310
+I 4 19 68
+I 5 19 4210829
+I 6 19 16810076
+I 7 19 16462
+I 8 19 16777310
+I 9 19 8388638
+K 0 num 4000000000000000
+K 1 num 3ff0000000000000
+F 0.3
+N @snip-closures
+H params=0 vararg=0 upvals=1 stack=2 ncode=4 nconst=1 nproto=0
+I 0 21 4
+I 1 21 4194316
+I 2 21 8
+I 3 21 8388638
+K 0 num 3ff0000000000000
+F 0.4
+N @snip-closures
+H params=0 vararg=0 upvals=1 stack=2 ncode=3 nconst=0 nproto=0
+I 0 22 4
+I 1 22 16777246
+I 2 22 8388638
