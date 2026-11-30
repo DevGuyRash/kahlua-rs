@@ -1,6 +1,36 @@
 -- Numbers: text in, text out, and the corners of arithmetic.
 -- Every line is ASCII, so the file's encoding and the output stream's never enter into it.
 
+-- A value as text that never carries an identity: anything but a string, a number, a boolean or nil shows
+-- only its type. A Kahlua's pcall also hands back the stack trace and the Java exception; a call is reported
+-- through a helper that keeps only whether it returned and what it returned or failed with.
+local function shape(value)
+	local kind = type(value)
+	if kind == "string" then
+		-- Kahlua writes a table's own identity into some of its messages; an address is never recorded.
+		return (string.gsub(value, "0x%x+", "0xID"))
+	end
+	if kind == "number" or kind == "boolean" or kind == "nil" then
+		return tostring(value)
+	end
+	return "<" .. kind .. ">"
+end
+
+local function outcome(label, f, ...)
+	local function record(ok, ...)
+		if not ok then
+			print(label, false, shape((...)))
+			return
+		end
+		local parts = {}
+		for i = 1, select("#", ...) do
+			parts[#parts + 1] = shape((select(i, ...)))
+		end
+		print(label, true, table.concat(parts, "\t"))
+	end
+	record(pcall(f, ...))
+end
+
 local function show(label, value)
 	print(label, tostring(value))
 end
@@ -48,10 +78,10 @@ local bases = {
 	{ "7", 0 }, { "11", 16 }, { "7f", 16 }, { "100", 10 },
 }
 for i = 1, #bases do
-	print("base " .. i, pcall(tonumber, bases[i][1], bases[i][2]))
+	outcome("base " .. i, tonumber, bases[i][1], bases[i][2])
 end
-print("tonumber number base", pcall(tonumber, 10, 16))
-print("tonumber no args", pcall(tonumber))
+outcome("tonumber number base", tonumber, 10, 16)
+outcome("tonumber no args", tonumber)
 
 print("mod", 5 % 3, -5 % 3, 5 % -3, -5 % -3, 5.5 % 2, -5.5 % 2, 0 % 3)
 print("mod edges", tostring(5 % 0), tostring(0 % 0), tostring(5 % (1 / 0)), tostring((1 / 0) % 5), tostring((0 / 0) % 2))
@@ -102,6 +132,6 @@ local coercions = {
 	end,
 }
 for i = 1, #coercions do
-	print("coerce " .. i, pcall(coercions[i]))
+	outcome("coerce " .. i, coercions[i])
 end
 print("int truncation", 2 ^ 53 == 2 ^ 53 + 1, 2 ^ 53 + 2 == 2 ^ 53)

@@ -1,25 +1,55 @@
 -- Function environments, select, unpack, tostring and tonumber, and what pcall gives back.
 
+-- A value as text that never carries an identity: anything but a string, a number, a boolean or nil shows
+-- only its type. A Kahlua's pcall also hands back the stack trace and the Java exception; a call is reported
+-- through a helper that keeps only whether it returned and what it returned or failed with.
+local function shape(value)
+	local kind = type(value)
+	if kind == "string" then
+		-- Kahlua writes a table's own identity into some of its messages; an address is never recorded.
+		return (string.gsub(value, "0x%x+", "0xID"))
+	end
+	if kind == "number" or kind == "boolean" or kind == "nil" then
+		return tostring(value)
+	end
+	return "<" .. kind .. ">"
+end
+
+local function outcome(label, f, ...)
+	local function record(ok, ...)
+		if not ok then
+			print(label, false, shape((...)))
+			return
+		end
+		local parts = {}
+		for i = 1, select("#", ...) do
+			parts[#parts + 1] = shape((select(i, ...)))
+		end
+		print(label, true, table.concat(parts, "\t"))
+	end
+	record(pcall(f, ...))
+end
+
 local function caught(label, f, ...)
 	local ok, value = pcall(f, ...)
-	print(label, ok, type(value), type(value) == "string" and value or tostring(value))
+	print(label, ok, type(value), shape(value))
 end
 
 print("getfenv 1 is _G", getfenv(1) == _G)
-print("getfenv 0", pcall(function()
+outcome("getfenv 0", function()
 	return getfenv(0) == _G
-end))
+end)
 print("getfenv a function", (function()
 	local function inner() end
 	return getfenv(inner) == _G
 end)())
-print("getfenv a native", pcall(function()
+outcome("getfenv a native", function()
 	return getfenv(print) == _G
-end))
-print("getfenv no argument", pcall(function()
+end)
+outcome("getfenv no argument", function()
 	return getfenv() == _G
-end))
-print("getfenv deep level", pcall(getfenv, 10))
+end)
+outcome("getfenv deep level", getfenv, 10)
 
 local reads_global = function()
 	return value_from_the_environment
@@ -41,13 +71,13 @@ print("setfenv a level", (function()
 	end
 	return scope()
 end)())
-print("setfenv level 2", pcall(function()
+outcome("setfenv level 2", function()
 	local function changer()
 		setfenv(2, { inherited = "two levels up" })
 	end
 	changer()
 	return inherited
-end))
+end)
 
 local chunk = loadstring("return from_the_chunk")
 print("loadstring default env", tostring(chunk()))
@@ -57,18 +87,16 @@ print("loadstring returns values", (function()
 	local f = loadstring("return 1, 2, 3")
 	return f()
 end)())
-print("loadstring with arguments", (function()
-	local f = loadstring("local a, b = ...; return (a or 0) + (b or 0)")
-	return pcall(f, 3, 4)
-end)())
+outcome("loadstring with arguments", function()
+	return (loadstring("local a, b = ...; return (a or 0) + (b or 0)"))(3, 4)
+end)
 print("loadstring empty", (function()
 	local f = loadstring("")
 	return type(f), select("#", f())
 end)())
-print("loadstring name in error", (function()
-	local f = loadstring("error('positioned')", "thename")
-	return pcall(f)
-end)())
+outcome("loadstring name in error", function()
+	return (loadstring("error('positioned')", "thename"))()
+end)
 
 print("select count", select("#"), select("#", 1), select("#", 1, nil, 3), select("#", nil))
 print("select one", select(1, "a", "b", "c"))
@@ -107,17 +135,17 @@ print("rawget and rawset", (function()
 	return rawget(t, "direct"), tostring(rawget(t, "absent")), t.absent
 end)())
 
-print("collectgarbage", pcall(collectgarbage))
-print("collectgarbage count", pcall(collectgarbage, "count"))
-print("pcall returns everything", pcall(function()
+outcome("collectgarbage", collectgarbage)
+outcome("collectgarbage count", collectgarbage, "count")
+outcome("pcall returns everything", function()
+	return 1, nil, 3
+end)
+outcome("pcall count", select("#", function()
 	return 1, nil, 3
 end))
-print("pcall count", select("#", pcall(function()
-	return 1, nil, 3
-end)))
-print("pcall of pcall", pcall(pcall, function()
+outcome("pcall of pcall", pcall, function()
 	return "deep"
-end))
+end)
 
 print("varargs", (function(...)
 	return select("#", ...), ...

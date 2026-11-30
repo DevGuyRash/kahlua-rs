@@ -2,17 +2,47 @@
 -- Every resume goes through pcall, because a Kahlua may raise where Lua 5.1 returns false, and a probe that
 -- died on the first of those would record nothing after it.
 
+-- A value as text that never carries an identity: anything but a string, a number, a boolean or nil shows
+-- only its type. A Kahlua's pcall also hands back the stack trace and the Java exception; a call is reported
+-- through a helper that keeps only whether it returned and what it returned or failed with.
+local function shape(value)
+	local kind = type(value)
+	if kind == "string" then
+		-- Kahlua writes a table's own identity into some of its messages; an address is never recorded.
+		return (string.gsub(value, "0x%x+", "0xID"))
+	end
+	if kind == "number" or kind == "boolean" or kind == "nil" then
+		return tostring(value)
+	end
+	return "<" .. kind .. ">"
+end
+
+local function outcome(label, f, ...)
+	local function record(ok, ...)
+		if not ok then
+			print(label, false, shape((...)))
+			return
+		end
+		local parts = {}
+		for i = 1, select("#", ...) do
+			parts[#parts + 1] = shape((select(i, ...)))
+		end
+		print(label, true, table.concat(parts, "\t"))
+	end
+	record(pcall(f, ...))
+end
+
 local function resume(label, co, ...)
-	print(label, pcall(coroutine.resume, co, ...))
+	outcome(label, coroutine.resume, co, ...)
 end
 
 local function status(label, co)
-	print(label, pcall(coroutine.status, co))
+	outcome(label, coroutine.status, co)
 end
 
 local function caught(label, f, ...)
 	local ok, value = pcall(f, ...)
-	print(label, ok, type(value), type(value) == "string" and value or tostring(value))
+	print(label, ok, type(value), shape(value))
 end
 
 local co = coroutine.create(function(a, b)
@@ -35,7 +65,7 @@ resume("resume dead", co)
 print("running in main", select("#", coroutine.running()), type((coroutine.running())))
 local inside = coroutine.create(function()
 	print("running inside", select("#", coroutine.running()), type((coroutine.running())))
-	print("status of self", pcall(coroutine.status, (coroutine.running())))
+	outcome("status of self", coroutine.status, (coroutine.running()))
 end)
 resume("resume running", inside)
 

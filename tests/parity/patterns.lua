@@ -14,14 +14,33 @@ local function show(label, ...)
 	print(label, table.concat(parts, "\t"))
 end
 
-local function try(label, f, ...)
-	local results = { pcall(f, ...) }
-	local parts = {}
-	for i = 1, #results do
-		local value = results[i]
-		parts[#parts + 1] = type(value) == "string" and ("[" .. value .. "]") or tostring(value)
+-- One call: whether it returned, and then every value it returned, or the message it failed with.
+-- A Kahlua's pcall hands back the stack trace and the Java exception as well as the message; neither is
+-- printed, since a trace is long and an exception object carries an identity.
+local function quoted(value)
+	local kind = type(value)
+	if kind == "string" then
+		return "[" .. (string.gsub(value, "0x%x+", "0xID")) .. "]"
 	end
-	print(label, table.concat(parts, "\t"))
+	if kind == "number" or kind == "boolean" or kind == "nil" then
+		return tostring(value)
+	end
+	return "<" .. kind .. ">"
+end
+
+local function try(label, f, ...)
+	local function record(ok, ...)
+		if not ok then
+			print(label, false, quoted((...)))
+			return
+		end
+		local parts = {}
+		for i = 1, select("#", ...) do
+			parts[#parts + 1] = quoted((select(i, ...)))
+		end
+		print(label, true, table.concat(parts, "\t"))
+	end
+	record(pcall(f, ...))
 end
 
 local subject = "Lua 5.1: 42 words, 7 lines; a_b-c!"

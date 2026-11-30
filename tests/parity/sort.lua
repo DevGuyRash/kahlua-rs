@@ -2,6 +2,36 @@
 -- Ties are shown by sorting records whose keys repeat and printing the tags that came with them, so an
 -- unstable sort's own order is pinned.
 
+-- A value as text that never carries an identity: anything but a string, a number, a boolean or nil shows
+-- only its type. A Kahlua's pcall also hands back the stack trace and the Java exception; a call is reported
+-- through a helper that keeps only whether it returned and what it returned or failed with.
+local function shape(value)
+	local kind = type(value)
+	if kind == "string" then
+		-- Kahlua writes a table's own identity into some of its messages; an address is never recorded.
+		return (string.gsub(value, "0x%x+", "0xID"))
+	end
+	if kind == "number" or kind == "boolean" or kind == "nil" then
+		return tostring(value)
+	end
+	return "<" .. kind .. ">"
+end
+
+local function outcome(label, f, ...)
+	local function record(ok, ...)
+		if not ok then
+			print(label, false, shape((...)))
+			return
+		end
+		local parts = {}
+		for i = 1, select("#", ...) do
+			parts[#parts + 1] = shape((select(i, ...)))
+		end
+		print(label, true, table.concat(parts, "\t"))
+	end
+	record(pcall(f, ...))
+end
+
 local function keys(t)
 	local parts = {}
 	for i = 1, #t do
@@ -87,31 +117,31 @@ table.sort(mixed_lengths, function(a, b)
 end)
 print("comparator by length", keys(mixed_lengths))
 
-print("comparator error", pcall(table.sort, { 3, 1, 2 }, function()
+outcome("comparator error", table.sort, { 3, 1, 2 }, function()
 	error("comparator said no", 0)
-end))
-print("comparator always true", pcall(function()
+end)
+outcome("comparator always true", function()
 	local t = { 3, 1, 2, 5, 4 }
 	table.sort(t, function()
 		return true
 	end)
 	return keys(t)
-end))
-print("comparator always false", pcall(function()
+end)
+outcome("comparator always false", function()
 	local t = { 3, 1, 2, 5, 4 }
 	table.sort(t, function()
 		return false
 	end)
 	return keys(t)
-end))
-print("sort mixed types", pcall(table.sort, { 1, "a", {} }))
-print("sort with holes", pcall(function()
+end)
+outcome("sort mixed types", table.sort, { 1, "a", {} })
+outcome("sort with holes", function()
 	local t = { 3, nil, 1 }
 	table.sort(t)
 	return keys(t)
-end))
-print("sort nil", pcall(table.sort, nil))
-print("sort bad comparator", pcall(table.sort, { 2, 1 }, 5))
+end)
+outcome("sort nil", table.sort, nil)
+outcome("sort bad comparator", table.sort, { 2, 1 }, 5)
 
 -- The quicksort recurses once per partition, so how large a descending list sorts is a frame limit.
 local function sort_descending(n)

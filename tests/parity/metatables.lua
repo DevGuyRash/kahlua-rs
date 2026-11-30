@@ -1,8 +1,20 @@
 -- Every metamethod, and what getmetatable, setmetatable and the raw accessors do around them.
 
+local function shape(value)
+	local kind = type(value)
+	if kind == "string" then
+		-- Kahlua writes a table's own identity into some of its messages; an address is never recorded.
+		return (string.gsub(value, "0x%x+", "0xID"))
+	end
+	if kind == "number" or kind == "boolean" or kind == "nil" then
+		return tostring(value)
+	end
+	return "<" .. kind .. ">"
+end
+
 local function caught(label, f, ...)
 	local ok, value = pcall(f, ...)
-	print(label, ok, type(value), type(value) == "table" and "<table>" or tostring(value))
+	print(label, ok, type(value), shape(value))
 end
 
 local handlers = {}

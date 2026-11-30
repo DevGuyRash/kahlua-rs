@@ -8,14 +8,34 @@ local function dump(t)
 	return "#" .. #t .. "[" .. table.concat(parts, ",") .. "]"
 end
 
-local function try(label, f, ...)
-	local results = { pcall(f, ...) }
-	local parts = {}
-	for i = 1, #results do
-		local value = results[i]
-		parts[#parts + 1] = type(value) == "table" and "<table>" or tostring(value)
+-- One call: whether it returned, and then every value it returned, or the message it failed with.
+-- A Kahlua's pcall hands back the stack trace and the Java exception as well as the message; neither is
+-- printed, since a trace is long and an exception object carries an identity.
+local function shape(value)
+	local kind = type(value)
+	if kind == "string" then
+		-- Kahlua writes a table's own identity into some of its messages; an address is never recorded.
+		return (string.gsub(value, "0x%x+", "0xID"))
 	end
-	print(label, table.concat(parts, "\t"))
+	if kind == "number" or kind == "boolean" or kind == "nil" then
+		return tostring(value)
+	end
+	return "<" .. kind .. ">"
+end
+
+local function try(label, f, ...)
+	local function record(ok, ...)
+		if not ok then
+			print(label, false, shape((...)))
+			return
+		end
+		local parts = {}
+		for i = 1, select("#", ...) do
+			parts[#parts + 1] = shape((select(i, ...)))
+		end
+		print(label, true, table.concat(parts, "\t"))
+	end
+	record(pcall(f, ...))
 end
 
 print("len", #{}, #{ 1, 2, 3 }, #{ "a" }, #{ nil }, #{ 1, nil }, #{ 1, nil, 3 }, #{ nil, nil, 3 })
@@ -182,11 +202,11 @@ print("len through __index", (function()
 	local proxy = setmetatable({}, { __index = { 1, 2, 3 } })
 	return #proxy
 end)())
-print("concat through __index", pcall(function()
+try("concat through __index", function()
 	local proxy = setmetatable({}, { __index = { "a", "b" } })
 	return table.concat(proxy, "-", 1, 2)
-end))
-print("insert through metatable", pcall(function()
+end)
+try("insert through metatable", function()
 	local kept = {}
 	local proxy = setmetatable({}, {
 		__index = kept,
@@ -194,4 +214,4 @@ print("insert through metatable", pcall(function()
 	})
 	table.insert(proxy, "pushed")
 	return tostring(rawget(proxy, 1)), tostring(kept[1])
-end))
+end)

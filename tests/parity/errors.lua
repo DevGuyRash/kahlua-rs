@@ -1,14 +1,39 @@
 -- Every kind of runtime error, with its message and its position, and error values that are not strings.
 -- The chunk name in a message is this file's own name, so the runner must load it as `errors.lua`.
 
+-- A value as text that never carries an identity: anything but a string, a number, a boolean or nil shows
+-- only its type. A Kahlua's pcall also hands back the stack trace and the Java exception; a call is reported
+-- through a helper that keeps only whether it returned and what it returned or failed with.
+local function shape(value)
+	local kind = type(value)
+	if kind == "string" then
+		-- Kahlua writes a table's own identity into some of its messages; an address is never recorded.
+		return (string.gsub(value, "0x%x+", "0xID"))
+	end
+	if kind == "number" or kind == "boolean" or kind == "nil" then
+		return tostring(value)
+	end
+	return "<" .. kind .. ">"
+end
+
+local function outcome(label, f, ...)
+	local function record(ok, ...)
+		if not ok then
+			print(label, false, shape((...)))
+			return
+		end
+		local parts = {}
+		for i = 1, select("#", ...) do
+			parts[#parts + 1] = shape((select(i, ...)))
+		end
+		print(label, true, table.concat(parts, "\t"))
+	end
+	record(pcall(f, ...))
+end
+
 local function caught(label, f, ...)
 	local ok, value = pcall(f, ...)
-	local kind = type(value)
-	if kind == "string" or kind == "number" or kind == "boolean" or kind == "nil" then
-		print(label, ok, kind, tostring(value))
-	else
-		print(label, ok, kind, "<" .. kind .. ">")
-	end
+	print(label, ok, type(value), shape(value))
 end
 
 caught("index nil local", function()
@@ -190,18 +215,18 @@ end)
 local marker = {}
 local ok, value = pcall(error, marker)
 print("error keeps the value", ok, value == marker, type(value))
-print("error with no position", pcall(error, "plain", 0))
-print("pcall returns everything", pcall(function()
+outcome("error with no position", error, "plain", 0)
+outcome("pcall returns everything", function()
 	return 1, 2, 3
-end))
-print("pcall of a non function", pcall(5))
-print("pcall of nil", pcall(nil))
-print("pcall of a table", pcall({}))
-print("pcall with arguments", pcall(function(a, b)
+end)
+outcome("pcall of a non function", 5)
+outcome("pcall of nil", nil)
+outcome("pcall of a table", {})
+outcome("pcall with arguments", function(a, b)
 	return a + b
-end, 3, 4))
-print("pcall nested", pcall(pcall, error, "twice"))
-print("pcall no arguments", pcall(pcall))
+end, 3, 4)
+outcome("pcall nested", pcall, error, "twice")
+outcome("pcall no arguments", pcall)
 caught("assert false", assert, false)
 caught("assert nil", assert, nil)
 caught("assert message", assert, false, "a message of my own")
@@ -245,11 +270,9 @@ print("loadstring unfinished", (function()
 	local chunk, message = loadstring("if true then")
 	return tostring(chunk), tostring(message)
 end)())
-print("loadstring runtime error", (function()
-	local chunk = loadstring("error('from a loaded chunk')")
-	return pcall(chunk)
-end)())
-print("loadstring named", (function()
-	local chunk = loadstring("error('named chunk')", "mychunk")
-	return pcall(chunk)
-end)())
+outcome("loadstring runtime error", function()
+	return (loadstring("error('from a loaded chunk')"))()
+end)
+outcome("loadstring named", function()
+	return (loadstring("error('named chunk')", "mychunk"))()
+end)

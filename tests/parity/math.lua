@@ -1,17 +1,38 @@
 -- The math library on fixed arguments. Every result is printed through tostring, raw, so the last
 -- digit of a transcendental function is part of the comparison.
 
+-- One call: whether it returned, and then every value it returned, or the message it failed with.
+-- A Kahlua's pcall hands back the stack trace and the Java exception as well as the message; neither is
+-- printed, since a trace is long and an exception object carries an identity.
+local function shape(value)
+	local kind = type(value)
+	if kind == "string" then
+		-- Kahlua writes a table's own identity into some of its messages; an address is never recorded.
+		return (string.gsub(value, "0x%x+", "0xID"))
+	end
+	if kind == "number" or kind == "boolean" or kind == "nil" then
+		return tostring(value)
+	end
+	return "<" .. kind .. ">"
+end
+
 local function call(label, f, ...)
 	if type(f) ~= "function" then
 		print(label, "absent", type(f))
 		return
 	end
-	local results = { pcall(f, ...) }
-	local parts = {}
-	for i = 1, #results do
-		parts[#parts + 1] = tostring(results[i])
+	local function record(ok, ...)
+		if not ok then
+			print(label, false, shape((...)))
+			return
+		end
+		local parts = {}
+		for i = 1, select("#", ...) do
+			parts[#parts + 1] = shape((select(i, ...)))
+		end
+		print(label, true, table.concat(parts, "\t"))
 	end
-	print(label, table.concat(parts, "\t"))
+	record(pcall(f, ...))
 end
 
 print("constants", tostring(math.pi), tostring(math.huge), tostring(-math.huge))
