@@ -9,6 +9,8 @@
 //! `fmod`, `frexp`, `ldexp`, `ipow`) from Kahlua2's own source, so those expectations are Kahlua's code running
 //! on a real JVM rather than a reading of it.
 
+#[path = "data/char_digit_data.rs"]
+mod char_digit_data;
 #[path = "data/dtoa_data.rs"]
 mod dtoa_data;
 #[path = "data/kahlua_math_data.rs"]
@@ -615,5 +617,23 @@ fn decode_utf8_is_the_string_constructor() {
         let bytes: Vec<u8> = hex::<2>(input).into_iter().map(|byte| byte as u8).collect();
         let want: Vec<u16> = hex::<4>(expected).into_iter().map(|unit| unit as u16).collect();
         assert_eq!(decode_utf8(&bytes), want, "new String(bytes, \"UTF-8\") of {input}");
+    }
+}
+
+#[test]
+fn character_digit_matches_java_for_every_unit_and_radix() {
+    // DIGIT_RANGES holds every UTF-16 unit with a Character.digit(c, 36), as (first, last, value of first).
+    let mut value_36 = vec![None; 0x10000];
+    for &(first, last, start) in char_digit_data::DIGIT_RANGES {
+        for unit in first..=last {
+            value_36[usize::from(unit)] = Some(u32::from(start) + u32::from(unit - first));
+        }
+    }
+    for unit in 0..=u16::MAX {
+        for radix in 2..=36 {
+            // Character.digit(c, radix) is the radix-36 value when it is below the radix, else -1.
+            let expected = value_36[usize::from(unit)].filter(|&v| v < radix);
+            assert_eq!(char_digit(unit, radix), expected, "unit {unit:#06x} radix {radix}");
+        }
     }
 }
