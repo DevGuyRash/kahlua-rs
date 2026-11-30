@@ -1340,6 +1340,26 @@ fn an_error_that_leaves_the_vm_renders_its_value_as_kahlua_renders_it() {
     assert_eq!(error.value, table);
 }
 
+/// A pin belongs to the state that handed it out: a heap reference means nothing in another state,
+/// so unpinning there must release nothing of its own.
+#[test]
+fn a_pin_is_only_good_in_the_state_that_made_it() {
+    let mut one = new_lua();
+    let mut two = new_lua();
+    let kept = Value::Table(two.heap_mut().new_table().unwrap());
+    let in_two = two.pin(kept);
+    let own = Value::Table(one.heap_mut().new_table().unwrap());
+    let in_one = one.pin(own);
+
+    assert_eq!(one.unpin(in_two), None, "a foreign pin releases nothing");
+    assert_eq!(two.unpin(in_one), None);
+    // The foreign unpins left both states' own pins in place.
+    assert_eq!(two.unpin(in_two), Some(kept));
+    assert!(one.unpin(in_one).is_some());
+    // A pin released twice is gone, not another state's slot.
+    assert_eq!(two.unpin(in_two), None);
+}
+
 /// `KahluaThread.pcall` returns `{ false, errorMessage, stackTrace, exception }`, and the fourth is
 /// the Java exception itself (KahluaThread.java:1218–1237). `Throwable.toString()` is
 /// "<class name>: <getMessage()>"; `BaseLib.error` raises a `KahluaException`, whose `getMessage` is

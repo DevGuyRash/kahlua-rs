@@ -1,6 +1,9 @@
 use std::{
     any::Any,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 
 use crate::{
@@ -10,8 +13,16 @@ use crate::{
     vm::{Coroutine, Name, NativeClosure, NativeCode, Vm},
 };
 
+/// A value the host keeps alive, held by the one state that handed it out.
+///
+/// The state is part of the pin because a heap reference belongs to its own state: a pin another
+/// `Lua` made names a slot in that state's own table, and unpinning it here must not reach a
+/// value of this one's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Pin(u64);
+pub struct Pin {
+    state: u64,
+    slot: u64,
+}
 
 impl Default for Lua {
     fn default() -> Self {
@@ -25,7 +36,15 @@ pub type BytecodeLoader = fn(&str) -> Result<Option<Proto>, Error>;
 /// One embeddable Kahlua state. Heap references belong to their originating state.
 pub struct Lua {
     pub(crate) vm: Vm,
+    /// Tells this state's pins from every other state's, in this process.
+    state: u64,
     next_pin: u64,
+}
+
+/// A fresh identity for one state's pins. Wrapping would take 2^64 states.
+fn next_state_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Lua {
@@ -66,6 +85,7 @@ impl Lua {
                 clock: Clock::Real,
                 output: Output::default(),
             },
+            state: next_state_id(),
             next_pin: 0,
         };
         lua.set_global("_G", Value::Table(globals))
@@ -264,14 +284,22 @@ impl Lua {
     }
 
     pub fn pin(&mut self, value: Value) -> Pin {
-        let id = self.next_pin;
+        let slot = self.next_pin;
         self.next_pin += 1;
-        self.vm.pins.insert(id, value);
-        Pin(id)
+        self.vm.pins.insert(slot, value);
+        Pin {
+            state: self.state,
+            slot,
+        }
     }
 
+    /// Releases a pin this state handed out and gives back the value it held. A pin from another
+    /// `Lua`, or one already released, releases nothing and answers `None`.
     pub fn unpin(&mut self, pin: Pin) -> Option<Value> {
-        self.vm.pins.remove(&pin.0)
+        if pin.state != self.state {
+            return None;
+        }
+        self.vm.pins.remove(&pin.slot)
     }
 
     /// Limits accounted live VM storage in bytes. Pass `None` to remove the limit.
