@@ -8,7 +8,7 @@ It is not affiliated with Kahlua2's author, with LuaJ, with Lua.org or with The 
 
 | Crate | What it is |
 |---|---|
-| `kahlua` | The virtual machine, the garbage collector, the standard library (base, string, table, math, os, coroutine, random, Kahlua's `stdlib.lua` and `serialize.lua`), and the embedding API |
+| `kahlua` | The virtual machine, the garbage collector, the standard library (base, string, table, math, os, coroutine, random, Kahlua's `stdlib.lua` and `serialize.lua`), the embedding API, a runner's globals (`require`, `ARGS`, `clock`, `claim`) and the worker pool |
 | `kahlua-compiler` | Kahlua2's compiler (its LuaJ-derived lexer, parser and code generator), Lua 5.1 binary chunks, syntax checks, and the globals a chunk reads and writes |
 | `kahlua-java` | Java-compatible numerics: `Double.toString`, `Double.valueOf`, `Integer.parseInt`, `java.util.Random` and `StrictMath` (fdlibm) |
 | `kahlua-pz` | Project Zomboid's Kahlua: the game's own `stdlib.lua` read from a local install, the natives and limits the game's Kahlua has, `require` over the game's folders, and the command that runs the game's real Kahlua for comparison |
@@ -30,7 +30,12 @@ From the command line:
 
 ```sh
 kahlua run script.lua --root mods --root tests -- arg1 arg2
+kahlua run script.lua --workers 8 --deadline 30 --instructions 1000000000
+kahlua run script.lua --profile pz --game /path/to/ProjectZomboid
+kahlua -e 'print(6 * 7)'
 ```
+
+`kahlua --help` lists every option. A worker exits 0 when the script returned, 1 when it raised, 2 when a limit stopped it, and 3 when it panicked.
 
 ## Fidelity
 
