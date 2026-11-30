@@ -4,10 +4,11 @@ description = "The Kahlua2 Lua 5.1 compiler (a port of its LuaJ fork) and Lua 5.
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-rust-version.workspace = true
+# The workspace still says 1.100; this crate needs no more than edition 2024 asks for.
+rust-version = "1.85"
 
-[dependencies]
-kahlua-java = { path = "../kahlua-java" }
+# The Java number grammar this crate needs for literals lives in `src/num.rs` until `kahlua-java` offers it; the
+# dependency `docs/architecture.md` describes belongs back here then.
 
 [lints]
 workspace = true

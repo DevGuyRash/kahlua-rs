@@ -1,9 +1,109 @@
 //! The Kahlua2 Lua 5.1 compiler: a port of the LuaJ-derived compiler in Kahlua2 (`LexState`, `FuncState`,
 //! `LuaCompiler`), which turns source text into the [`Proto`]s that `kahlua` executes.
+//!
+//! The source is walked as UTF-16 code units, because the Java lexer reads Java `char`s from a `Reader`. String
+//! constants are therefore sequences of UTF-16 units, and an escape such as `\200` produces the unit 200.
 
 #![forbid(unsafe_code)]
 
+mod chunk;
+mod lex;
+mod num;
 pub mod opcode;
+mod parse;
 mod proto;
 
+pub use chunk::{dump, load_binary};
 pub use proto::{Constant, LocalVar, Proto};
+
+/// A compile error, carrying the message exactly as Kahlua's `LexState` formats it: `chunk:line: message` and, when
+/// a token is at fault, `` near `token` ``. A failed internal invariant carries Kahlua's `compiler assert failed`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompileError {
+    message: String,
+}
+
+impl CompileError {
+    pub(crate) fn new(message: String) -> Self {
+        Self { message }
+    }
+
+    /// The message as Kahlua's `KahluaException` carries it.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// The message, consuming the error.
+    pub fn into_message(self) -> String {
+        self.message
+    }
+}
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+/// Compile `source` under `chunk_name`, as Kahlua's `LuaCompiler.loadstring(source, name, env)` does with a name
+/// given: `chunk_name` is both the prototype's name and the prefix of compile and runtime error positions.
+pub fn compile(source: &str, chunk_name: &str) -> Result<Proto, CompileError> {
+    let units: Vec<u16> = source.encode_utf16().collect();
+    parse::compile(&units, chunk_name, chunk_name)
+}
+
+/// Compile source held as UTF-16 code units, as a Lua string in the virtual machine is. `compile` is this over a
+/// `&str`; this entry point is what `loadstring` needs, because a Lua string need not be valid Unicode.
+pub fn compile_units(source: &[u16], chunk_name: &str) -> Result<Proto, CompileError> {
+    parse::compile(source, chunk_name, chunk_name)
+}
+
+/// Compile `source` with no name, as Kahlua's `loadstring(source)` does: the prototype is named `stdin`, while
+/// compile errors are positioned in `[string "<the first 80 characters of the source>"]`.
+pub fn compile_anonymous(source: &str) -> Result<Proto, CompileError> {
+    let units: Vec<u16> = source.encode_utf16().collect();
+    compile_anonymous_units(&units)
+}
+
+/// [`compile_anonymous`] over UTF-16 code units.
+pub fn compile_anonymous_units(source: &[u16]) -> Result<Proto, CompileError> {
+    parse::compile(source, "stdin", &anonymous_chunk_name(source))
+}
+
+/// `"[string \"" + trim(source, MAXSRC) + "\"]"`, as `LexState.compile` builds it for a nameless chunk. Kahlua
+/// counts UTF-16 units and keeps newlines, unlike Lua 5.1, which cuts the name at the first line break.
+fn anonymous_chunk_name(source: &[u16]) -> String {
+    const MAXSRC: usize = 80;
+    let mut name = String::from("[string \"");
+    if source.len() > MAXSRC {
+        name.push_str(&lex::units_to_string(&source[..MAXSRC - 3]));
+        name.push_str("...");
+    } else {
+        name.push_str(&lex::units_to_string(source));
+    }
+    name.push_str("\"]");
+    name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_anonymous_chunk_is_named_stdin_and_positioned_by_its_text() {
+        let p = compile_anonymous("return 1").unwrap();
+        assert_eq!(&*p.source, "stdin");
+        let e = compile_anonymous("return +").unwrap_err();
+        assert_eq!(e.message(), "[string \"return +\"]:1: unexpected symbol near `+`");
+    }
+
+    #[test]
+    fn a_long_anonymous_chunk_name_is_cut_to_eighty_units() {
+        let src = "+".repeat(100);
+        let e = compile_anonymous(&src).unwrap_err();
+        let expected = format!("[string \"{}...\"]:1: unexpected symbol near `+`", "+".repeat(77));
+        assert_eq!(e.message(), expected);
+    }
+}
