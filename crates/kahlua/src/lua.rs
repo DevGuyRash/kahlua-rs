@@ -1,6 +1,9 @@
 use std::{
     any::Any,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 
 use crate::{
@@ -10,8 +13,16 @@ use crate::{
     vm::{Coroutine, Name, NativeClosure, NativeCode, Vm},
 };
 
+/// A value the host keeps alive, held by the one state that handed it out.
+///
+/// The state is part of the pin because a heap reference belongs to its own state: a pin another
+/// `Lua` made names a slot in that state's own table, and unpinning it here must not reach a
+/// value of this one's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Pin(u64);
+pub struct Pin {
+    state: u64,
+    slot: u64,
+}
 
 impl Default for Lua {
     fn default() -> Self {
@@ -25,7 +36,15 @@ pub type BytecodeLoader = fn(&str) -> Result<Option<Proto>, Error>;
 /// One embeddable Kahlua state. Heap references belong to their originating state.
 pub struct Lua {
     pub(crate) vm: Vm,
+    /// Tells this state's pins from every other state's, in this process.
+    state: u64,
     next_pin: u64,
+}
+
+/// A fresh identity for one state's pins. Wrapping would take 2^64 states.
+fn next_state_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Lua {
@@ -62,12 +81,14 @@ impl Lua {
                 max_frames: crate::vm::MAX_FRAMES,
                 max_stack: crate::vm::MAX_STACK,
                 remaining: u64::MAX,
+                instructions: 0,
                 native_depth: 0,
                 pending_args: Vec::new(),
                 bytecode_loader: None,
                 clock: Clock::Real,
                 output: Output::default(),
             },
+            state: next_state_id(),
             next_pin: 0,
         };
         lua.set_global("_G", Value::Table(globals))
@@ -119,12 +140,27 @@ impl Lua {
     pub fn load(&mut self, source: &str, chunk_name: &str) -> Result<Value, Error> {
         match kahlua_compiler::compile(source, chunk_name) {
             Ok(proto) => self.load_proto(proto, chunk_name),
-            Err(compile) => {
-                let mut error = Error::of(ErrorKind::Syntax, compile.into_message());
-                self.vm.finalize_error(&mut error);
-                Err(error)
-            }
+            Err(compile) => Err(self.syntax_error(compile)),
         }
+    }
+
+    /// Compile `source` as `LuaCompiler.loadstring(source, globals)` does, with no name of its own:
+    /// the chunk is named `stdin`, and a compile error is positioned by the source's own text.
+    pub fn load_anonymous(&mut self, source: &str) -> Result<Value, Error> {
+        match kahlua_compiler::compile_anonymous(source) {
+            Ok(proto) => self.load_proto(proto, "stdin"),
+            Err(compile) => Err(self.syntax_error(compile)),
+        }
+    }
+
+    /// The compiler's own failure as an [`Error`], keeping the position it already found so a host
+    /// has it without parsing the message.
+    fn syntax_error(&mut self, compile: kahlua_compiler::CompileError) -> Error {
+        let mut error = Error::of(ErrorKind::Syntax, compile.message());
+        error.chunk = compile.chunk().map(str::to_owned);
+        error.line = compile.line();
+        self.vm.finalize_error(&mut error);
+        error
     }
 
     pub fn load_proto(&mut self, proto: Proto, chunk_name: &str) -> Result<Value, Error> {
@@ -266,14 +302,22 @@ impl Lua {
     }
 
     pub fn pin(&mut self, value: Value) -> Pin {
-        let id = self.next_pin;
+        let slot = self.next_pin;
         self.next_pin += 1;
-        self.vm.pins.insert(id, value);
-        Pin(id)
+        self.vm.pins.insert(slot, value);
+        Pin {
+            state: self.state,
+            slot,
+        }
     }
 
+    /// Releases a pin this state handed out and gives back the value it held. A pin from another
+    /// `Lua`, or one already released, releases nothing and answers `None`.
     pub fn unpin(&mut self, pin: Pin) -> Option<Value> {
-        self.vm.pins.remove(&pin.0)
+        if pin.state != self.state {
+            return None;
+        }
+        self.vm.pins.remove(&pin.slot)
     }
 
     /// Limits accounted live VM storage in bytes. Pass `None` to remove the limit.
@@ -303,6 +347,14 @@ impl Lua {
     /// [`ErrorKind::Interrupt`] error; the host may raise it from another thread.
     pub fn interrupt_handle(&self) -> Arc<AtomicBool> {
         self.vm.interrupt.clone()
+    }
+
+    /// Every VM instruction this state has run so far, over every call into it.
+    ///
+    /// A host measures one run by the difference across it. Native functions are not instructions,
+    /// so a script that spends its time in `string.gsub` counts few of them.
+    pub fn instructions(&self) -> u64 {
+        self.vm.instructions
     }
 
     pub fn memory_used(&self) -> usize {

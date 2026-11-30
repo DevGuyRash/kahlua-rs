@@ -171,7 +171,7 @@ impl Ctx<'_> {
                 };
                 format!("{kind} 0x{index}")
             }
-            Value::Nil | Value::Bool(_) => self.vm.java_string(value, true),
+            Value::Nil | Value::Bool(_) => self.vm.heap.java_string(value, true),
             _ => {
                 let fun = self.vm.meta(value, Name::ToString);
                 if !fun.is_nil() {
@@ -181,7 +181,7 @@ impl Ctx<'_> {
                     }
                     return Err(self.vm.cast_error(result, "java.lang.String"));
                 }
-                self.vm.java_string(value, true)
+                self.vm.heap.java_string(value, true)
             }
         };
         self.heap().intern(&fallback).map(Value::Str)

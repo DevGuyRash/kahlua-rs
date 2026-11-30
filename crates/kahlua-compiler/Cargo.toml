@@ -7,8 +7,9 @@ license.workspace = true
 # The workspace still says 1.100; this crate needs no more than edition 2024 asks for.
 rust-version = "1.85"
 
-# The Java number grammar this crate needs for literals lives in `src/num.rs` until `kahlua-java` offers it; the
-# dependency `docs/architecture.md` describes belongs back here then.
+[dependencies]
+# Number literals go through Java's own `Double.parseDouble` and `Long.parseLong`.
+kahlua-java = { path = "../kahlua-java" }
 
 [lints]
 workspace = true

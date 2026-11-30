@@ -53,7 +53,7 @@ fn print(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
             line.push('\t');
         }
         let value = ctx.call_meta(fun, [ctx.arg(n), Value::Nil, Value::Nil])?;
-        line.push_str(&ctx.vm.java_string(value, false));
+        line.push_str(&ctx.vm.heap.java_string(value, false));
     }
     ctx.vm.output.write_line(&line);
     Ok(Ret::Values(0))
@@ -301,7 +301,7 @@ fn collectgarbage(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         }
         _ => Err(Error::runtime(format!(
             "invalid option: {}",
-            ctx.vm.java_string(arg, false)
+            ctx.vm.heap.java_string(arg, false)
         ))),
     }
 }

@@ -58,8 +58,13 @@ impl Args<'_> {
 
 impl Vm {
     pub(crate) fn call(&mut self, fun: Value, args: &[Value]) -> Result<Vec<Value>, Error> {
-        self.remaining = self.instruction_limit.unwrap_or(u64::MAX);
-        self.call_boundary(fun, args)
+        // The budget is what the interpreter loop counts down, so what it spent is the difference.
+        // Keeping the running total out of the loop costs the count nothing per instruction.
+        let budget = self.instruction_limit.unwrap_or(u64::MAX);
+        self.remaining = budget;
+        let result = self.call_boundary(fun, args);
+        self.instructions = self.instructions.saturating_add(budget - self.remaining);
+        result
     }
 
     pub(super) fn call_boundary(&mut self, fun: Value, args: &[Value]) -> Result<Vec<Value>, Error> {
@@ -126,13 +131,13 @@ impl Vm {
                 Value::Nil => {
                     return Err(Error::runtime(format!(
                         "Object {} did not have __call metatable set",
-                        self.java_string(fun, false)
+                        self.heap.java_string(fun, false)
                     )));
                 }
                 meta => {
                     return Err(Error::runtime(format!(
                         "Tried to call a non-function: {}",
-                        self.java_string(meta, false)
+                        self.heap.java_string(meta, false)
                     )));
                 }
             },
@@ -536,7 +541,7 @@ impl Vm {
         if error.message.is_some() || matches!(error.value, Value::Str(_)) {
             return self.error_value(error);
         }
-        let message = self.java_string(error.value, true);
+        let message = self.heap.java_string(error.value, true);
         self.heap.intern(&message).map_or(self.oom, Value::Str)
     }
 
@@ -996,7 +1001,7 @@ impl Vm {
             // renders it. `value` still holds what the script raised.
             error.message = Some(match error.value {
                 Value::Str(string) => self.heap.string(string).to_utf8_lossy(),
-                value => self.java_string(value, true),
+                value => self.heap.java_string(value, true),
             });
         } else if error.value == self.oom {
             error.message = Some(OUT_OF_MEMORY.to_owned());

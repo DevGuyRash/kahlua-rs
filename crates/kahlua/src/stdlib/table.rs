@@ -131,28 +131,30 @@ fn remove(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     Ok(Ret::Values(1))
 }
 
-/// Kahlua's `KahluaArray`, which `#`, `pairs` and `rawset` treat as a dense array, has no
-/// counterpart here: this returns an ordinary table holding 1..n in ascending order, which is
-/// what the array holds. See the port's notes for where the two still differ.
+/// `new KahluaArray()` filled from one table's `1..#t` or from every argument.
+///
+/// TableLib.java:118–132 fills it from the top index down, so the first `rawset` sizes the array
+/// once and the rest land inside it.
 fn newarray(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let nargs = ctx.nargs();
-    let array = ctx.heap().new_table()?;
+    let array = ctx.heap().new_array()?;
+    // The array is not rooted anywhere yet, so hold it on the stack across the copy, which allocates.
+    ctx.push(Value::Table(array))?;
     match ctx.arg(1) {
         Value::Table(source) if nargs == 1 => {
             let len = length(ctx, source);
-            for index in 1..=len {
+            for index in (1..=len).rev() {
                 let value = ctx.heap().rawget(source, key(index));
                 ctx.heap().rawset(array, key(index), value)?;
             }
         }
         _ => {
-            for index in 1..=nargs {
+            for index in (1..=nargs).rev() {
                 let value = ctx.arg(index);
                 ctx.heap().rawset(array, key(index as i32), value)?;
             }
         }
     }
-    ctx.push(Value::Table(array))?;
     Ok(Ret::Values(1))
 }
 
@@ -234,7 +236,7 @@ mod tests {
 
     fn failure(lua: &mut Lua, name: &str, args: &[Value]) -> String {
         let error = call(lua, name, args).unwrap_err();
-        error.message().unwrap_or("<raised value>").to_string()
+        error.message.as_deref().unwrap_or("<raised value>").to_string()
     }
 
     fn text(lua: &Lua, value: Value) -> String {
@@ -455,6 +457,7 @@ mod tests {
             let Value::Table(array) = array else {
                 panic!("newarray returns a table");
             };
+            assert!(lua.heap().table(array).is_array(), "newarray returns a KahluaArray");
             assert_eq!(
                 lua.heap().table(array).entries().collect::<Vec<_>>(),
                 [
@@ -481,6 +484,36 @@ mod tests {
         };
         assert_eq!(at(&lua, pair, 1.0), Value::Table(source));
         assert_eq!(at(&lua, pair, 2.0), number(7.0));
+    }
+
+    /// `KahluaUtil.fail` from `KahluaArray.rawset`, through the state that renders the key.
+    #[test]
+    fn an_array_refuses_keys_that_are_not_its_own_indices() {
+        let mut lua = Lua::new_bare();
+        let Value::Table(array) = one(&mut lua, "newarray", &[number(40.0)]) else {
+            panic!("newarray returns a table");
+        };
+        let key = string(&mut lua, "x");
+        let failure = |lua: &mut Lua, key: Value| {
+            lua.heap_mut()
+                .rawset(array, key, number(1.0))
+                .unwrap_err()
+                .message
+                .unwrap_or_default()
+        };
+        assert_eq!(failure(&mut lua, key), "Invalid table key: x");
+        assert_eq!(failure(&mut lua, Value::Bool(false)), "Invalid table key: false");
+        assert_eq!(failure(&mut lua, Value::Nil), "Invalid table key: null");
+        // Java's concatenation renders the key, so a number reads as Double.toString writes it.
+        assert_eq!(failure(&mut lua, number(-1.0)), "Invalid table key: -1.0");
+        assert_eq!(failure(&mut lua, number(0.0)), "Index out of range: 0");
+        assert_eq!(failure(&mut lua, number(-7.0)), "Index out of range: -7");
+        // A failed cast names the array's own class, not the hash table's.
+        let error = lua.vm.cast_error(Value::Table(array), "java.lang.String");
+        assert_eq!(
+            error.message.as_deref(),
+            Some("se.krka.kahlua.vm.KahluaArray cannot be cast to java.lang.String")
+        );
     }
 
     #[test]

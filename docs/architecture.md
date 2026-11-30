@@ -10,9 +10,9 @@ This document is the contract every part of the port is built against. Where it 
 |---|---|---|
 | `kahlua-java` | Java-compatible numerics, pure functions: `Double.toString`, `Double.valueOf` / `Integer.parseInt` grammar, `java.util.Random`, `StrictMath` (fdlibm) | nothing |
 | `kahlua-compiler` | lexer, parser and code generator (a port of the LuaJ fork in Kahlua2: `LexState`, `FuncState`, `LuaCompiler`), `Proto`, opcodes, Lua 5.1 binary chunk load and dump (`Prototype.loadByteCode` / dump) | `kahlua-java` (number literals) |
-| `kahlua` | values, heap and garbage collector, strings, tables, the interpreter (`KahluaThread`, `LuaCallFrame`, `Coroutine`, `UpValue`), the standard library (`BaseLib`, `StringLib`, `TableLib`, `CoroutineLib`, `OsLib`, `RandomLib`, `MathLib`, `stdlib.lua`, `serialize.lua`), the embedding API | both above |
+| `kahlua` | values, heap and garbage collector, strings, tables, the interpreter (`KahluaThread`, `LuaCallFrame`, `Coroutine`, `UpValue`), the standard library (`BaseLib`, `StringLib`, `TableLib`, `CoroutineLib`, `OsLib`, `RandomLib`, `MathLib`, `stdlib.lua`, `serialize.lua`), the embedding API, the runner's globals (`runner`: `require` over module roots, `ARGS`, `clock`, `claim`) and the worker pool (`pool`) | both above |
 | `kahlua-pz` | the Project Zomboid profile: the game's own `stdlib.lua` read from the install, the globals the game has and lacks, seeded game functions | `kahlua` |
-| `kahlua-cli` | the `kahlua` binary: run a file or `-e` chunk, the runner (module roots, `ARGS`, `clock`, N workers sharing `claim(name)`), the upstream test suite runner | `kahlua`, `kahlua-pz` |
+| `kahlua-cli` | the `kahlua` binary: run a file or `-e` chunk in N workers through `kahlua::pool`, under the module roots, limits and profile asked for; the upstream test suite runner | `kahlua`, `kahlua-pz` |
 
 No crate depends on anything outside this workspace. `#![forbid(unsafe_code)]` in every crate.
 

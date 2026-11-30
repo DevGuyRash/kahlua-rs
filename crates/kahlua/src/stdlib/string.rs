@@ -760,7 +760,7 @@ fn gsub(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     if template.is_none() && !matches!(replacement, Value::Function(_) | Value::Table(_)) {
         return Err(Error::runtime(format!(
             "string/function/table expected, got {}",
-            ctx.vm.java_string(replacement, false)
+            ctx.vm.heap.java_string(replacement, false)
         )));
     }
     let limit = ctx.opt_number(4).map_or(i32::MAX, |value| value as i32);
@@ -1462,7 +1462,7 @@ mod tests {
     fn fails(lua: &mut Lua, name: &str, args: &[Value]) -> String {
         let function = library(lua, name);
         let error = lua.call(function, args).unwrap_err();
-        error.message().unwrap_or("<value>").to_string()
+        error.message.as_deref().unwrap_or("<value>").to_string()
     }
 
     fn number(value: f64) -> Value {
