@@ -1,0 +1,18 @@
+[package]
+name = "kahlua-cli"
+description = "The kahlua command: run Lua with kahlua-rs, the multi-worker runner, and the test and parity suites"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "kahlua"
+path = "src/main.rs"
+
+[dependencies]
+kahlua = { path = "../kahlua" }
+kahlua-pz = { path = "../kahlua-pz" }
+
+[lints]
+workspace = true

@@ -1,0 +1,100 @@
+# kahlua-rs architecture
+
+kahlua-rs is an unofficial Rust port of Kahlua2 (Kristofer Karlsson's Lua 5.1 virtual machine for Java, MIT). It runs the same programs with the same results as Kahlua2, and it adds what a Rust embedding can do better: a real tracing garbage collector, deterministic iteration and math, memory and instruction limits, Send states for one-interpreter-per-thread use, and no `unsafe`.
+
+This document is the contract every part of the port is built against. Where it says "as Kahlua", the upstream Java source (`krka/kahlua2`, MIT) is the specification. Where Project Zomboid's modified Kahlua differs from upstream, the difference lives only in `kahlua-pz` and is reproduced from observed behaviour; nothing from the game's own code is copied.
+
+## Crates
+
+| Crate | What it holds | Depends on |
+|---|---|---|
+| `kahlua-java` | Java-compatible numerics, pure functions: `Double.toString`, `Double.valueOf` / `Integer.parseInt` grammar, `java.util.Random`, `StrictMath` (fdlibm) | nothing |
+| `kahlua-compiler` | lexer, parser and code generator (a port of the LuaJ fork in Kahlua2: `LexState`, `FuncState`, `LuaCompiler`), `Proto`, opcodes, Lua 5.1 binary chunk load and dump (`Prototype.loadByteCode` / dump) | `kahlua-java` (number literals) |
+| `kahlua` | values, heap and garbage collector, strings, tables, the interpreter (`KahluaThread`, `LuaCallFrame`, `Coroutine`, `UpValue`), the standard library (`BaseLib`, `StringLib`, `TableLib`, `CoroutineLib`, `OsLib`, `RandomLib`, `MathLib`, `stdlib.lua`, `serialize.lua`), the embedding API | both above |
+| `kahlua-pz` | the Project Zomboid profile: the game's own `stdlib.lua` read from the install, the globals the game has and lacks, seeded game functions | `kahlua` |
+| `kahlua-cli` | the `kahlua` binary: run a file or `-e` chunk, the runner (module roots, `ARGS`, `clock`, N workers sharing `claim(name)`), the upstream test suite runner | `kahlua`, `kahlua-pz` |
+
+No crate depends on anything outside this workspace. `#![forbid(unsafe_code)]` in every crate.
+
+## Values
+
+`Value` is a 16-byte `Copy` enum: `Nil`, `Bool(bool)`, `Number(f64)`, `Str(StrRef)`, `Table(TableRef)`, `Function(FnRef)` (a Lua closure or a native function), `Thread(CoRef)`, `Userdata(UdRef)`. References are `u32` indices into typed arenas in the `Heap`. Kahlua has only doubles: every number is `f64`.
+
+Equality (`==`, `rawequal`): numbers by `f64 ==` (so `0 == -0` and `NaN ~= NaN`), everything else by reference; strings are interned, so reference equality is content equality.
+
+Table keys follow Java's `Double.equals`, as Kahlua's `HashMap`-backed tables do: `0.0` and `-0.0` are different keys, and `NaN` is a key equal to itself. `nil` is never a key (`rawset` with a nil key is an error as in Kahlua's `tableSet`).
+
+## Strings
+
+A Kahlua string is a Java `String`: a sequence of UTF-16 code units. `#s`, `string.byte`, `string.sub` and patterns all count UTF-16 units. `LuaStr` stores units as Java's compact strings do: `Latin1(Box<[u8]>)` when every unit is below 256, else `Utf16(Box<[u16]>)`. Every string is interned in the heap (an open-addressing set keyed by content hash), so equal content means equal `StrRef`.
+
+Source text is `&str`; the lexer walks it as UTF-16 units. Output (`print`, errors to the host) is encoded as UTF-8; unpaired surrogates become U+FFFD.
+
+## Numbers to and from text
+
+- `tostring(n)` is `KahluaUtil.numberToString`: `nan`, `inf`, `-inf`; an integral value with magnitude below `1e14` prints as a Java `long`; anything else as Java `Double.toString` (shortest digits that round-trip; `1.0E14`, `1.5E-5`, `0.001`, `1234567.0` layouts exactly as Java).
+- `tonumber(s)` with base 10 is Java `Double.valueOf` (its whole grammar: surrounding whitespace, `Infinity`, `NaN`, hex floats, `d`/`f` suffixes), then Kahlua's fallback for strings ending in `nan` / `inf`. Other bases are `Integer.parseInt(s, radix)`.
+- Number literals in source are parsed by the compiler exactly as LuaJ's lexer does.
+
+These live in `kahlua-java` as pure functions with tests whose expected values are Java's own outputs, written down by hand or from Java's documentation.
+
+## Math
+
+Kahlua's `MathLib` calls `java.lang.Math`. kahlua-rs uses `StrictMath` semantics (fdlibm, ported in `kahlua-java`) for every transcendental function, so results are the same bits on every machine. HotSpot may compute `sin`, `cos`, `tan`, `exp`, `log`, `log10` and `pow` with platform intrinsics that differ from fdlibm in the last bit; `atan2`, `sqrt`, `floor`, `ceil` and the rest agree with Java exactly. This is the one deliberate place where kahlua-rs is deterministic and Kahlua is not.
+
+## Tables
+
+`Table` holds `entries: Vec<Option<(Key, Value)>>` in insertion order, an index from key to entry position (a hash map with a fast non-cryptographic hasher written in this crate), a tombstone count, and an optional metatable. Removing a key (assigning nil) leaves a tombstone, so traversal order never changes under removal; the entries are compacted when tombstones outnumber live entries, which bumps a `version` that iterators check.
+
+Iteration order is insertion order. Upstream Kahlua's `ConcurrentHashMap` order is unspecified, so insertion order is a valid Kahlua2 order; it is exactly the order of Project Zomboid's Kahlua, whose tables are backed by a `LinkedHashMap`. Re-assigning an existing key keeps its position. Assigning nil and then a value again moves the key to the end.
+
+`#t` is `KahluaUtil.len`: a binary search for a border over `0..=2*size`, then a linear walk forward. That is what decides `#t` for tables with holes, and `table.insert` / `table.remove` / `ipairs` follow from it.
+
+Kahlua has no `next`. `pairs(t)` is `table.pairs`, which returns an iterator function (`KahluaTableIterator`) over the table's entries; kahlua-rs implements it as a native closure holding the table and a cursor (entry position plus the table's `version`; on a version change the cursor is found again by its key).
+
+## Heap and garbage collector
+
+The `Heap` owns typed arenas: strings, tables, Lua closures, native closures, upvalues, coroutines, userdata, and loaded prototypes (each with its constants as `Value`s and its child prototypes). Freed slots go on a free list. In debug builds each reference carries a generation checked on every access, so a use after free panics instead of reading the wrong object.
+
+Collection is stop-the-world mark and sweep. Roots: the globals table, the registry table, the per-type metatables, the main coroutine, every coroutine on the resume chain, values pinned by the host, and the current error value while unwinding. Marking is iterative (an explicit gray stack), never recursive.
+
+A collection runs only at VM safe points: instruction boundaries where every live value is in a register or on a coroutine stack. Native functions may allocate freely and never trigger a collection while they run, except through `Ctx::call` (calling back into Lua), which may reach a safe point. So a native function must keep any heap reference it needs after a `Ctx::call` on the Lua stack (its arguments are, or it pushes the value), never only in a Rust local. A `gc_stress` setting collects at every safe point; the test suite runs with it on.
+
+The heap counts the bytes it allocates. `Lua::set_memory_limit(bytes)` makes an allocation past the limit fail with a catchable "not enough memory" error. The collector runs when allocation since the last collection exceeds a pause factor (default: the heap's live size after the last collection, at least 1 MiB).
+
+## Interpreter
+
+The instruction set and encoding are Lua 5.1's, as Kahlua2's `KahluaThread` executes them: 6-bit opcode, 8-bit A, 9-bit B and C, 18-bit Bx, sBx biased by 131071, `RK` constants from 256. The compiler emits exactly what Kahlua's compiler emits, so a dump of a `Proto` is the bytecode Kahlua would run.
+
+Each coroutine owns a value stack (`Vec<Value>`) and a call frame stack. Lua-to-Lua calls, returns and tail calls stay inside one interpreter loop without Rust recursion; only native-to-Lua calls (`Ctx::call`, metamethods invoked from natives) recurse, bounded by a native call depth (200, then "stack overflow"). The Lua call depth is bounded too (Kahlua's limits; then "stack overflow"), so no Lua program can overflow the Rust stack.
+
+Metamethods: `__index`, `__newindex` (chained to a depth of 100 as Kahlua's `MAX_INDEX_RECURSION`), `__call`, `__add` `__sub` `__mul` `__div` `__mod` `__pow` `__unm`, `__concat`, `__len`, `__eq` `__lt` `__le`, `__tostring`, `__metatable`, and the string metatable (`("x"):upper()`). Arithmetic coerces strings with `tonumber` rules, as Kahlua's `rawTonumber`.
+
+Function environments are Lua 5.1's: every Lua closure has an `env` table; `getfenv` / `setfenv` as Kahlua's `BaseLib`.
+
+Errors: a runtime error carries a `Value` (usually a string `chunk:line: message`, positioned as Kahlua positions it) and a stack trace string built as Kahlua's `KahluaThread` builds `stackTrace`. `pcall` catches; `error(v, level)` raises any value. Error messages follow Kahlua's wording exactly (for example `attempted index of non-table`, `bad argument #1 to 'sub' (string expected, got nil)`), because programs compare them.
+
+Coroutines: `coroutine.create`, `resume`, `yield`, `status`, `running`, and `wrap` (from `stdlib.lua`), with Kahlua's semantics, including yielding across `pcall`. Yielding across a native function that called back into Lua is an error, as in Kahlua.
+
+## Native functions
+
+```rust
+pub type NativeFn = fn(&mut Ctx<'_>) -> Result<Ret, Error>;
+```
+
+A native function reads its arguments with `ctx.arg(n)` (1-based, `Nil` when absent), `ctx.nargs()`, and typed helpers that produce Kahlua's argument errors (`ctx.check_str(n, "sub")`, `ctx.check_number(n, "sub")`, `ctx.opt_number(n)`). It returns values with `ctx.push(v)` and then `Ok(Ret::Values(count))`, or asks the interpreter to yield with `Ok(Ret::Yield(count))`. A native closure has upvalues (`ctx.upvalue(i)`, `ctx.set_upvalue(i, v)`) for state such as the `pairs` cursor or a `Random` object. Host state that is not a Lua value goes in userdata (`Box<dyn Any + Send>`).
+
+`Ctx` also offers: `heap()` for allocating strings and tables, `call(f, args)` to call any callable value with metamethods, `index` / `set_index` with metamethods, `tostring` with `__tostring`, `error_str`, and `globals()`.
+
+## The state
+
+`Lua` is the embedding API: `Lua::new()` (upstream Kahlua's environment), `load(source, chunk_name)`, `load_binary`, `call`, `globals`, `register(name, NativeFn)`, `pin` / `unpin` for values the host keeps, `set_memory_limit`, `set_instruction_limit` / an interrupt flag (`Arc<AtomicBool>`) checked at backward jumps and calls, `gc_collect`, `gc_stress`. `Lua` is `Send`, so a worker thread can own one.
+
+The upstream environment is set up as `J2SEPlatform.setupEnvironment` does: `_G`, `_VERSION`, `MathLib`, `BaseLib`, `RandomLib`, `StringLib`, `CoroutineLib`, `OsLib`, `TableLib`, the compiler's `loadstring`, then `stdlib.lua` (which defines `assert`, `ipairs`, `pairs`, `table.sort`, `string.len`, `string.rep`, `string.gmatch`, `math.max`, `math.min`, `math.random`, `coroutine.wrap`), then `serialize.lua`. `OsLib.time` and `os.clock` read a clock the host may replace.
+
+## Tests
+
+- `kahlua-java`: expected values are Java's own outputs.
+- `kahlua-compiler`: compiled `Proto`s for small chunks against hand-checked instruction listings, plus syntax error messages.
+- `kahlua`: unit tests per module, and the upstream Kahlua2 test suite (`tests/upstream/*.lua`, MIT) run through `testhelper.lua` as upstream's `Test.java` runs it, every file passing, with `gc_stress` on and off.
+- Differential: `kahlua-cli parity` runs a probe suite and the hermetic arena in the game's Kahlua (through the game's JVM, only with enough free memory) and in kahlua-rs, and compares outputs and per-round fingerprints.

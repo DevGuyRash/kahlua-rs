@@ -1,0 +1,13 @@
+[package]
+name = "kahlua-compiler"
+description = "The Kahlua2 Lua 5.1 compiler (a port of its LuaJ fork) and Lua 5.1 binary chunks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kahlua-java = { path = "../kahlua-java" }
+
+[lints]
+workspace = true

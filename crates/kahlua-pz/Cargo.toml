@@ -1,0 +1,13 @@
+[package]
+name = "kahlua-pz"
+description = "Project Zomboid's Kahlua, on kahlua-rs: the game's stdlib and globals"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kahlua = { path = "../kahlua" }
+
+[lints]
+workspace = true
