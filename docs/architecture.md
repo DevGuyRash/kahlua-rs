@@ -98,3 +98,19 @@ The upstream environment is set up as `J2SEPlatform.setupEnvironment` does: `_G`
 - `kahlua-compiler`: compiled `Proto`s for small chunks against hand-checked instruction listings, plus syntax error messages.
 - `kahlua`: unit tests per module, and the upstream Kahlua2 test suite (`tests/upstream/*.lua`, MIT) run through `testhelper.lua` as upstream's `Test.java` runs it, every file passing, with `gc_stress` on and off.
 - Differential: `kahlua-cli parity` runs a probe suite and the hermetic arena in the game's Kahlua (through the game's JVM, only with enough free memory) and in kahlua-rs, and compares outputs and per-round fingerprints.
+
+## Embedding API for labs
+
+Agreed with a downstream lab that runs kahlua-rs for Project Zomboid mods. None of it is specific to one mod.
+
+- Output: `Lua::set_output(Box<dyn FnMut(&str) + Send>)` receives `print` and Kahlua's own error output. The runtime never parses what scripts print.
+- Stopping: `interrupt_handle() -> Arc<AtomicBool>`, `set_instruction_limit(Option<u64>)`, `memory_used()`, `set_memory_limit(Option<usize>)`, and call depth limits that raise Lua errors.
+- Failures: `Error { kind, chunk, line, message, traceback }`, with message and traceback in Kahlua's wording. `pool::run` turns a panic in a worker into that worker's error.
+- Static checks: `kahlua_compiler::check_syntax(source, name)`, and `kahlua_compiler::globals(&Proto)`, which lists the globals a chunk reads and writes.
+- Environment: `set_global`, `remove_global`, `create_table`, `create_function`, `create_closure` (with upvalues), `register_class(name, methods)` (class metatables keyed by class name, as Kahlua's `__classmetatables`), and `create_userdata(class, Box<dyn Any + Send>)`.
+- `require`: `Require::new(roots)` searches the roots in order. `kahlua-pz` adds the game's own name rules and its `media/lua` folders.
+- Determinism: `Clock::Real | Clock::Fixed { start, step }` serves `clock`, `os.clock` and `getTimestampMs`. `kahlua-pz` provides a seeded `ZombRand`.
+- Workers: `pool::run(n, setup, script, args) -> Vec<WorkerResult { lines, error }>`, with N threads that share only `claim(name)`.
+- Profiles: `Profile::Kahlua2` (upstream) and `kahlua_pz::profile(game_dir)`, which names the Build 42 version it was checked against.
+- The game's Kahlua as judge: `kahlua_pz::reference::command(...) -> std::process::Command` runs `tools/reference/ReferenceRunner.java` in the game's own JVM. The caller runs that command under its own machine guard.
+- Minimum Rust version: 1.85, checked with that toolchain.
