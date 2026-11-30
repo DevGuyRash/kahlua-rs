@@ -1,0 +1,73 @@
+add a table own	false	__add not defined for operands
+add a table none	false	__add not defined for operands
+add a table vararg	false	__add not defined for operands
+subtract a table own	false	__sub not defined for operands
+subtract a table none	false	__sub not defined for operands
+subtract a table vararg	false	__sub not defined for operands
+concat a table own	false	__concat not defined for operands: table 0xID and 
+concat a table none	false	__concat not defined for operands: table 0xID and 
+concat a table vararg	false	__concat not defined for operands: table 0xID and 
+length of a number own	false	__len not defined for operand
+length of a number none	false	__len not defined for operand
+length of a number vararg	false	__len not defined for operand
+compare mixed own	false	__lt not defined for operand
+compare mixed none	false	__lt not defined for operand
+compare mixed vararg	false	__lt not defined for operand
+call a nil own	false	Tried to call nil
+call a nil none	false	Tried to call nil
+call a nil vararg	false	Tried to call nil
+index a nil own	false	attempted index of non-table: null
+index a nil none	false	attempted index of non-table: null
+index a nil vararg	false	attempted index of non-table: null
+write to a nil own	false	attempted index of non-table
+write to a nil none	false	attempted index of non-table
+write to a nil vararg	false	attempted index of non-table
+negate a table own	false	tried to call nil
+negate a table none	false	tried to call nil
+negate a table vararg	false	tried to call nil
+method on a table own	false	Tried to call nil
+method on a table none	false	Tried to call nil
+method on a table vararg	false	Tried to call nil
+native string.sub own	false	missing argument #1to 'sub'
+native string.sub none	false	missing argument #1to 'sub'
+native string.rep own	false	Cannot invoke "java.lang.Double.doubleValue()" because "<parameter1>" is null
+native string.rep none	false	Cannot invoke "java.lang.Double.doubleValue()" because "<parameter1>" is null
+native string.upper own	true	5
+native string.upper none	true	5
+native table.insert own	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "<local2>" is null
+native table.insert none	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "<local2>" is null
+native table.concat own	false	Cannot invoke "java.lang.Double.intValue()" because "<local5>" is null
+native table.concat none	false	Cannot invoke "java.lang.Double.intValue()" because "<local5>" is null
+native math.floor own	false	bad argument #1 to 'floor' (double expected, got nil)
+native math.floor none	false	bad argument #1 to 'floor' (double expected, got nil)
+native math.max own	false	__lt not defined for operand
+native math.max none	false	__lt not defined for operand
+native tonumber own	false	base out of range
+native tonumber none	false	base out of range
+native setmetatable own	false	Could not set metatable for object
+native setmetatable none	false	Could not set metatable for object
+native unpack own	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "<local3>" is null
+native unpack none	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "<local3>" is null
+native select own	true	nil
+native select none	true	nil
+native coroutine.resume own	false	argument must be a coroutine
+native coroutine.resume none	false	argument must be a coroutine
+native coroutine.status own	false	argument must be a coroutine
+native coroutine.status none	false	argument must be a coroutine
+native rawset own	false	nil
+native rawset none	false	nil
+native loadstring own	true	nil
+native loadstring none	true	nil
+error 1 own	false	a message
+error level 0 1 own	false	a message
+error 2 own	false	42
+error level 0 2 own	false	42
+error 3 own	false	true
+error level 0 3 own	false	true
+error 4 own	false	nil
+error level 0 4 own	false	nil
+error a table	false	table	true
+comparator	false	__add not defined for operands
+metamethod	false	__add not defined for operands
+coroutine body	false	__add not defined for operands
+loaded chunk	false	__add not defined for operands

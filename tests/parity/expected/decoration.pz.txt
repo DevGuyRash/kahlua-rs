@@ -1,0 +1,73 @@
+add a table own	false	__add not defined for operands in add a table java.lang.RuntimeException
+add a table none	false	__add not defined for operands in s java.lang.RuntimeException
+add a table vararg	false	__add not defined for operands in s java.lang.RuntimeException
+subtract a table own	false	__sub not defined for operands in subtract a table java.lang.RuntimeException
+subtract a table none	false	__sub not defined for operands in s java.lang.RuntimeException
+subtract a table vararg	false	__sub not defined for operands in s java.lang.RuntimeException
+concat a table own	false	__concat not defined for operands: table 0xID and  java.lang.RuntimeException
+concat a table none	false	__concat not defined for operands: table 0xID and  java.lang.RuntimeException
+concat a table vararg	false	__concat not defined for operands: table 0xID and  java.lang.RuntimeException
+length of a number own	false	__len not defined for operand java.lang.RuntimeException
+length of a number none	false	__len not defined for operand java.lang.RuntimeException
+length of a number vararg	false	__len not defined for operand java.lang.RuntimeException
+compare mixed own	false	__lt not defined for operand java.lang.RuntimeException
+compare mixed none	false	__lt not defined for operand java.lang.RuntimeException
+compare mixed vararg	false	__lt not defined for operand java.lang.RuntimeException
+call a nil own	false	Object tried to call nil in call a nil java.lang.RuntimeException
+call a nil none	false	Object tried to call nil in f java.lang.RuntimeException
+call a nil vararg	false	Object tried to call nil in f java.lang.RuntimeException
+index a nil own	false	attempted index: field of non-table: null java.lang.RuntimeException
+index a nil none	false	attempted index: field of non-table: null java.lang.RuntimeException
+index a nil vararg	false	attempted index: field of non-table: null java.lang.RuntimeException
+write to a nil own	false	attempted index of non-table java.lang.RuntimeException
+write to a nil none	false	attempted index of non-table java.lang.RuntimeException
+write to a nil vararg	false	attempted index of non-table java.lang.RuntimeException
+negate a table own	false	tried to call nil java.lang.RuntimeException
+negate a table none	false	tried to call nil java.lang.RuntimeException
+negate a table vararg	false	tried to call nil java.lang.RuntimeException
+method on a table own	false	Object tried to call nil in method on a table java.lang.RuntimeException
+method on a table none	false	Object tried to call nil in missing java.lang.RuntimeException
+method on a table vararg	false	Object tried to call nil in missing java.lang.RuntimeException
+native string.sub own	false	missing argument #1 to 'sub' java.lang.RuntimeException
+native string.sub none	false	missing argument #1 to 'sub' java.lang.RuntimeException
+native string.rep own	false	Cannot invoke "java.lang.Double.doubleValue()" because "o" is null java.lang.NullPointerException
+native string.rep none	false	Cannot invoke "java.lang.Double.doubleValue()" because "o" is null java.lang.NullPointerException
+native string.upper own	true	5
+native string.upper none	true	5
+native table.insert own	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "t" is null java.lang.NullPointerException
+native table.insert none	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "t" is null java.lang.NullPointerException
+native table.concat own	false	Cannot invoke "java.lang.Double.intValue()" because "firstDouble" is null java.lang.NullPointerException
+native table.concat none	false	Cannot invoke "java.lang.Double.intValue()" because "firstDouble" is null java.lang.NullPointerException
+native math.floor own	false	bad argument #1 to 'floor' (double expected, got nil) java.lang.RuntimeException
+native math.floor none	false	bad argument #1 to 'floor' (double expected, got nil) java.lang.RuntimeException
+native math.max own	false	__lt not defined for operand java.lang.RuntimeException
+native math.max none	false	__lt not defined for operand java.lang.RuntimeException
+native tonumber own	false	base out of range java.lang.RuntimeException
+native tonumber none	false	base out of range java.lang.RuntimeException
+native setmetatable own	false	Could not set metatable for object java.lang.RuntimeException
+native setmetatable none	false	Could not set metatable for object java.lang.RuntimeException
+native unpack own	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "t" is null java.lang.NullPointerException
+native unpack none	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "t" is null java.lang.NullPointerException
+native select own	true	nil
+native select none	true	nil
+native coroutine.resume own	false	argument must be a coroutine java.lang.RuntimeException
+native coroutine.resume none	false	argument must be a coroutine java.lang.RuntimeException
+native coroutine.status own	false	argument must be a coroutine java.lang.RuntimeException
+native coroutine.status none	false	argument must be a coroutine java.lang.RuntimeException
+native rawset own	true	<table>
+native rawset none	true	<table>
+native loadstring own	true	nil
+native loadstring none	true	nil
+error 1 own	false	a message
+error level 0 1 own	false	a message
+error 2 own	false	42
+error level 0 2 own	false	42
+error 3 own	false	true
+error level 0 3 own	false	true
+error 4 own	false	nil
+error level 0 4 own	false	nil
+error a table	false	string	false
+comparator	false	__add not defined for operands in sort java.lang.RuntimeException
+metamethod	false	Method name is null java.lang.NullPointerException
+coroutine body	false	__add not defined for operands in create
+loaded chunk	false	__add not defined for operands in aname java.lang.RuntimeException
