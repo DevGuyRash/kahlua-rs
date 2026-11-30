@@ -37,24 +37,31 @@ pub struct WorkerResult {
 
 /// Runs `script` in `workers` states, one thread each, and reports every worker.
 ///
-/// Each worker gets Kahlua's own environment, then `ARGS`, `clock()` and the shared `claim(name)`,
-/// then whatever `setup(lua, worker_index)` adds: module roots, limits, host globals. A worker whose
-/// `setup` fails reports that failure and runs nothing.
+/// Each worker gets Kahlua's own environment ([`Lua::new`]), then `ARGS`, `clock()` and the shared
+/// `claim(name)`, then whatever `setup(lua, worker_index)` adds: module roots, limits, host globals.
+/// A worker whose `setup` fails reports that failure and runs nothing.
 pub fn run(
     workers: usize,
     setup: impl Fn(&mut Lua, usize) -> Result<(), Error> + Sync,
     script: &Script<'_>,
     args: &[String],
 ) -> Vec<WorkerResult> {
-    run_streaming(workers, setup, script, args, |_, _| {})
+    run_streaming(workers, || Ok(Lua::new()), setup, script, args, |_, _| {})
 }
 
-/// [`run`], with every line handed to `on_line(worker_index, line)` as it is printed, for a host
-/// that shows output while the run is still going. The line is kept in that worker's `lines` too.
+/// [`run`], with the state each worker starts from and every line as it is printed.
 ///
-/// `on_line` is called from the worker's own thread, so two workers can be inside it at once.
+/// `state` builds one worker's state, which is where a profile belongs: upstream Kahlua's is
+/// `Lua::new()`, and another environment (`kahlua_pz::profile`, say) is a state of its own rather
+/// than something added to one. It is called on the worker's own thread, before anything is added to
+/// the state, so a state that fails to build is that worker's error.
+///
+/// `on_line(worker_index, line)` sees every line as the worker prints it, for a host that shows
+/// output while the run is still going; the line is kept in that worker's `lines` too. It is called
+/// from the worker's own thread, so two workers can be inside it at once.
 pub fn run_streaming<L>(
     workers: usize,
+    state: impl Fn() -> Result<Lua, Error> + Sync,
     setup: impl Fn(&mut Lua, usize) -> Result<(), Error> + Sync,
     script: &Script<'_>,
     args: &[String],
@@ -67,8 +74,11 @@ where
     std::thread::scope(|scope| {
         let threads: Vec<_> = (0..workers)
             .map(|index| {
-                let (claims, on_line, setup) = (claims.clone(), on_line.clone(), &setup);
-                scope.spawn(move || run_on_large_stack(move || worker(index, setup, script, args, claims, on_line)))
+                let (claims, on_line) = (claims.clone(), on_line.clone());
+                let (state, setup) = (&state, &setup);
+                scope.spawn(move || {
+                    run_on_large_stack(move || worker(index, state, setup, script, args, claims, on_line))
+                })
             })
             .collect();
         threads
@@ -103,6 +113,7 @@ impl WorkerResult {
 
 fn worker<L: Fn(usize, &str) + Send + 'static>(
     index: usize,
+    state: &(impl Fn() -> Result<Lua, Error> + Sync),
     setup: &(impl Fn(&mut Lua, usize) -> Result<(), Error> + Sync),
     script: &Script<'_>,
     args: &[String],
@@ -114,7 +125,7 @@ fn worker<L: Fn(usize, &str) + Send + 'static>(
     // A panic in a worker is that worker's own failure, not the pool's. The lines are held outside
     // the unwind, so what the worker printed before it panicked is still reported.
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        execute(index, setup, script, args, claims, on_line, &lines)
+        execute(index, state, setup, script, args, claims, on_line, &lines)
     }));
     let wall_time = started.elapsed();
     let (instructions, error) = match outcome {
@@ -132,8 +143,13 @@ fn worker<L: Fn(usize, &str) + Send + 'static>(
 type Lines = Arc<Mutex<Vec<String>>>;
 
 /// One worker's whole run: the instructions the script spent, and why it stopped if it did.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one worker's whole description, passed straight through"
+)]
 fn execute<L: Fn(usize, &str) + Send + 'static>(
     index: usize,
+    state: &(impl Fn() -> Result<Lua, Error> + Sync),
     setup: &(impl Fn(&mut Lua, usize) -> Result<(), Error> + Sync),
     script: &Script<'_>,
     args: &[String],
@@ -141,7 +157,10 @@ fn execute<L: Fn(usize, &str) + Send + 'static>(
     on_line: L,
     lines: &Lines,
 ) -> (u64, Option<Error>) {
-    let mut lua = Lua::new();
+    let mut lua = match state() {
+        Ok(lua) => lua,
+        Err(error) => return (0, Some(error)),
+    };
     let collected = lines.clone();
     lua.set_output(Box::new(move |line| {
         on_line(index, line);
@@ -321,15 +340,53 @@ mod tests {
     }
 
     #[test]
+    fn the_state_a_worker_starts_from_is_the_hosts_to_build() {
+        // A bare state has no `assert` from stdlib.lua, which is how a worker can tell which it got.
+        let results = run_streaming(
+            1,
+            || Ok(Lua::new_bare()),
+            nothing,
+            &script("print(type(assert), type(pairs))"),
+            &[],
+            |_, _| {},
+        );
+        assert!(results[0].error.is_none(), "{:?}", results[0].error);
+        assert_eq!(results[0].lines, ["nil\tnil"]);
+
+        // A state that cannot be built is that worker's error, and nothing of the script runs.
+        let results = run_streaming(
+            1,
+            || Err(Error::runtime("no install to profile")),
+            nothing,
+            &script("print('never')"),
+            &[],
+            |_, _| {},
+        );
+        assert_eq!(
+            results[0].error.as_ref().and_then(|e| e.message.as_deref()),
+            Some("no install to profile")
+        );
+        assert!(results[0].lines.is_empty());
+    }
+
+    #[test]
     fn streaming_hands_over_every_line_as_it_is_printed() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let recorded = seen.clone();
-        let results = run_streaming(2, nothing, &script("print('a') print('b')"), &[], move |index, line| {
-            recorded
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(format!("{index}:{line}"));
-        });
+        let state = || Ok(Lua::new());
+        let results = run_streaming(
+            2,
+            state,
+            nothing,
+            &script("print('a') print('b')"),
+            &[],
+            move |index, line| {
+                recorded
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(format!("{index}:{line}"));
+            },
+        );
         let mut streamed = std::mem::take(&mut *seen.lock().unwrap());
         streamed.sort();
         assert_eq!(streamed, ["0:a", "0:b", "1:a", "1:b"]);
