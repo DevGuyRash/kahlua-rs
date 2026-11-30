@@ -1372,3 +1372,970 @@ fn format(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     }
     one_string(ctx, &result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Lua;
+    use kahlua_compiler::{Constant, Proto, opcode::*};
+
+    fn new_lua() -> Lua {
+        let mut lua = Lua::new_bare();
+        lua.gc_stress(std::env::var_os("KAHLUA_GC_STRESS").is_some());
+        lua
+    }
+
+    /// Pinned, because a collection runs at every safe point when stress is on and nothing else
+    /// roots a value a test holds between calls.
+    fn text(lua: &mut Lua, value: &str) -> Value {
+        let value = Value::Str(lua.heap_mut().intern(value).unwrap());
+        lua.pin(value);
+        value
+    }
+
+    fn utf16(lua: &mut Lua, units: &[u16]) -> Value {
+        let value = Value::Str(lua.heap_mut().intern_units(units).unwrap());
+        lua.pin(value);
+        value
+    }
+
+    fn new_table(lua: &mut Lua) -> Value {
+        let value = Value::Table(lua.heap_mut().new_table().unwrap());
+        lua.pin(value);
+        value
+    }
+
+    fn library(lua: &mut Lua, name: &str) -> Value {
+        let Value::Table(table) = lua.get_global("string") else {
+            panic!("string library is a table")
+        };
+        let key = text(lua, name);
+        lua.heap().rawget(table, key)
+    }
+
+    /// Strings as themselves and numbers through `tostring`, which is how the upstream suite
+    /// compares results.
+    fn show(lua: &Lua, value: Value) -> String {
+        match value {
+            Value::Nil => "nil".into(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => number_to_string(n),
+            Value::Str(s) => lua.heap().string(s).to_utf8_lossy(),
+            other => panic!("unexpected result {other:?}"),
+        }
+    }
+
+    fn call(lua: &mut Lua, name: &str, args: &[Value]) -> Vec<String> {
+        let function = library(lua, name);
+        let values = lua.call(function, args).unwrap();
+        values.into_iter().map(|value| show(lua, value)).collect()
+    }
+
+    fn call1(lua: &mut Lua, name: &str, args: &[Value]) -> String {
+        let values = call(lua, name, args);
+        assert_eq!(values.len(), 1, "expected one result, got {values:?}");
+        values.into_iter().next().unwrap()
+    }
+
+    fn units(lua: &mut Lua, name: &str, args: &[Value]) -> Vec<u16> {
+        let function = library(lua, name);
+        let values = lua.call(function, args).unwrap();
+        let Some(Value::Str(string)) = values.first().copied() else {
+            panic!("expected a string, got {values:?}")
+        };
+        lua.heap().string(string).units().collect()
+    }
+
+    fn fails(lua: &mut Lua, name: &str, args: &[Value]) -> String {
+        let function = library(lua, name);
+        let error = lua.call(function, args).unwrap_err();
+        error.message().unwrap_or("<value>").to_string()
+    }
+
+    fn number(value: f64) -> Value {
+        Value::Number(value)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // sub, byte, char, lower, upper, reverse
+    // -----------------------------------------------------------------------------------------
+
+    /// Expected values from `tests/upstream/string.lua`.
+    #[test]
+    fn sub_bounds_follow_upstream() {
+        let mut lua = new_lua();
+        let cases: &[(f64, f64, &str)] = &[
+            (-1.0, 5.0, ""),
+            (0.0, 5.0, "Hello"),
+            (1.0, 5.0, "Hello"),
+            (2.0, 5.0, "ello"),
+            (1.0, -1.0, "Hello world"),
+            (1.0, -5.0, "Hello w"),
+            (1.0, -7.0, "Hello"),
+            (1.0, 0.0, ""),
+            (1.0, -25.0, ""),
+            (-5.0, -1.0, "world"),
+            (-500.0, 500.0, "Hello world"),
+            (500.0, -500.0, ""),
+            (12.0, 1000.0, ""),
+        ];
+        for &(start, end, expected) in cases {
+            let s = text(&mut lua, "Hello world");
+            let got = call1(&mut lua, "sub", &[s, number(start), number(end)]);
+            assert_eq!(got, expected, "sub({start}, {end})");
+        }
+        // Without a third argument the end is -1.
+        let s = text(&mut lua, "Hello world");
+        assert_eq!(call1(&mut lua, "sub", &[s, number(-5.0)]), "world");
+        // A number converts, as `rawTostring` does.
+        assert_eq!(
+            call1(&mut lua, "sub", &[number(1234.0), number(2.0), number(3.0)]),
+            "23"
+        );
+    }
+
+    /// Expected values from `tests/upstream/string.lua`, plus hand-worked UTF-16 cases.
+    #[test]
+    fn byte_and_char_count_utf16_units() {
+        let mut lua = new_lua();
+        let hello = text(&mut lua, "Hello world");
+        assert_eq!(
+            call(&mut lua, "byte", &[hello, number(1.0), number(5.0)]),
+            ["72", "101", "108", "108", "111"]
+        );
+        let digits = text(&mut lua, "123");
+        let single: &[(f64, &str)] = &[
+            (1.0, "49"),
+            (2.0, "50"),
+            (3.0, "51"),
+            (-1.0, "51"),
+            (-2.0, "50"),
+            (-3.0, "49"),
+        ];
+        for &(index, expected) in single {
+            assert_eq!(call(&mut lua, "byte", &[digits, number(index)]), [expected]);
+        }
+        for index in [4.0, 0.0, -4.0] {
+            assert!(call(&mut lua, "byte", &[digits, number(index)]).is_empty());
+        }
+        assert_eq!(call(&mut lua, "byte", &[digits, number(-4.0), number(3.0)]).len(), 3);
+        assert_eq!(call(&mut lua, "byte", &[digits, number(-2.0), number(10.0)]).len(), 2);
+
+        assert_eq!(call1(&mut lua, "char", &[number(65.0)]), "A");
+        assert_eq!(units(&mut lua, "char", &[number(0.0)]), [0]);
+        assert_eq!(call(&mut lua, "char", &[]), [""]);
+        // U+20AC is one unit above 255; U+1F986 is the surrogate pair D83E DD86.
+        let euro = text(&mut lua, "\u{20ac}");
+        assert_eq!(call(&mut lua, "byte", &[euro, number(1.0)]), ["8364"]);
+        assert_eq!(units(&mut lua, "char", &[number(8364.0)]), [0x20ac]);
+        let duck = text(&mut lua, "\u{1f986}");
+        assert_eq!(
+            call(&mut lua, "byte", &[duck, number(1.0), number(2.0)]),
+            ["55358", "56710"]
+        );
+        // `(char) num` keeps the low sixteen bits of a saturating narrowing cast.
+        assert_eq!(units(&mut lua, "char", &[number(65536.0)]), [0]);
+        assert_eq!(units(&mut lua, "char", &[number(-1.0)]), [0xffff]);
+        assert_eq!(units(&mut lua, "char", &[number(f64::NAN)]), [0]);
+    }
+
+    #[test]
+    fn case_and_reverse_follow_java_string() {
+        let mut lua = new_lua();
+        let hello = text(&mut lua, "Hello world");
+        assert_eq!(call1(&mut lua, "lower", &[hello]), "hello world");
+        assert_eq!(call1(&mut lua, "upper", &[hello]), "HELLO WORLD");
+        for (input, reversed) in [
+            ("hello world", "dlrow olleh"),
+            ("", ""),
+            ("a", "a"),
+            ("\u{c5}\u{c4}\u{d6}", "\u{d6}\u{c4}\u{c5}"),
+        ] {
+            let s = text(&mut lua, input);
+            assert_eq!(call1(&mut lua, "reverse", &[s]), reversed);
+        }
+        // `String.toUpperCase` uses the full Unicode mappings: the Javadoc's own example is
+        // "\u00df" upper-casing to "\u0053\u0053".
+        let sharp_s = text(&mut lua, "\u{df}");
+        assert_eq!(call1(&mut lua, "upper", &[sharp_s]), "SS");
+        let nordic = text(&mut lua, "\u{c5}\u{c4}\u{d6}");
+        assert_eq!(call1(&mut lua, "lower", &[nordic]), "\u{e5}\u{e4}\u{f6}");
+        // `StringBuffer.reverse` never reverses a valid surrogate pair.
+        let duck = text(&mut lua, "a\u{1f986}b");
+        assert_eq!(call1(&mut lua, "reverse", &[duck]), "b\u{1f986}a");
+        // An unpaired surrogate is still one unit and keeps its place.
+        let lone = utf16(&mut lua, &[0x41, 0xd800, 0x42]);
+        assert_eq!(units(&mut lua, "reverse", &[lone]), [0x42, 0xd800, 0x41]);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // find, match, gsub
+    // -----------------------------------------------------------------------------------------
+
+    /// Expected values from `tests/upstream/string.lua`.
+    #[test]
+    fn find_matches_upstream() {
+        let mut lua = new_lua();
+        let s = text(&mut lua, "Hello world");
+        let cases: &[(&str, &[&str])] = &[
+            ("[Hello][Hello][Hello]", &["1", "3"]),
+            ("[hello][hello][hello]", &["2", "4"]),
+            ("worl", &["7", "10"]),
+            ("worlld", &["nil"]),
+            ("%w%w%w%w%w", &["1", "5"]),
+            ("%w%w%w%w%w%w", &["nil"]),
+        ];
+        for &(pattern, expected) in cases {
+            let p = text(&mut lua, pattern);
+            assert_eq!(call(&mut lua, "find", &[s, p]), expected, "find({pattern})");
+        }
+        let five = text(&mut lua, "%w%w%w%w%w");
+        assert_eq!(call(&mut lua, "find", &[s, five, number(5.0)]), ["7", "11"]);
+        assert_eq!(call(&mut lua, "find", &[s, five, number(8.0)]), ["nil"]);
+
+        let abcd = text(&mut lua, "abcdabcd");
+        let bc = text(&mut lua, "bc");
+        assert_eq!(call(&mut lua, "find", &[abcd, bc]), ["2", "3"]);
+        let cd = text(&mut lua, "cd");
+        assert_eq!(call(&mut lua, "find", &[abcd, cd, number(10.0)]), ["nil"]);
+        // Kahlua counts a negative start back from the end without the usual `+ 1`.
+        assert_eq!(call(&mut lua, "find", &[abcd, cd, number(-4.0)]), ["7", "8"]);
+        assert_eq!(call(&mut lua, "find", &[abcd, cd, number(-8.0)]), ["3", "4"]);
+        for (pattern, expected) in [
+            ("bcd$", vec!["6", "8"]),
+            ("abc$", vec!["nil"]),
+            ("^abcdabcd$", vec!["1", "8"]),
+            ("^abcd$", vec!["nil"]),
+        ] {
+            let p = text(&mut lua, pattern);
+            assert_eq!(call(&mut lua, "find", &[abcd, p]), expected, "find({pattern})");
+        }
+        // A plain search, because the pattern holds no special characters.
+        let dollars = text(&mut lua, "123$^xy");
+        let plain = text(&mut lua, "3$^x");
+        assert_eq!(call(&mut lua, "find", &[dollars, plain]), ["3", "6"]);
+        // `plain` forces it even when the pattern does.
+        let magic = text(&mut lua, "1+1");
+        let digits = text(&mut lua, "1+1=2");
+        assert_eq!(
+            call(&mut lua, "find", &[digits, magic, Value::Nil, Value::Bool(true)]),
+            ["1", "3"]
+        );
+        let balanced = text(&mut lua, "6 - (x + (y^2 - 3z) / 7xy)");
+        let paren = text(&mut lua, "%b()");
+        assert_eq!(call(&mut lua, "find", &[balanced, paren]), ["5", "26"]);
+        let reversed = text(&mut lua, "%b)(");
+        assert_eq!(call(&mut lua, "find", &[balanced, reversed]), ["nil"]);
+    }
+
+    /// Expected values from `tests/upstream/string.lua`.
+    #[test]
+    fn quantifiers_match_upstream() {
+        let mut lua = new_lua();
+        let s = text(&mut lua, "wxyzabcd1111;.,");
+        let cases: &[(&str, &str, &str)] = &[
+            ("cd1*", "7", "12"),
+            ("bce?d11", "6", "10"),
+            ("1-", "1", "0"),
+            ("1-1", "9", "9"),
+            ("1*1", "9", "12"),
+            ("1+1", "9", "12"),
+        ];
+        for &(pattern, start, end) in cases {
+            let p = text(&mut lua, pattern);
+            assert_eq!(call(&mut lua, "find", &[s, p]), [start, end], "find({pattern})");
+        }
+    }
+
+    /// Expected values from `tests/upstream/string.lua`.
+    #[test]
+    fn match_returns_captures_and_positions() {
+        let mut lua = new_lua();
+        let s = text(&mut lua, "Hello world");
+        for (pattern, expected) in [("Hello", "Hello"), ("H.l%D%w", "Hello"), ("H[e][lo][lo][lo]", "Hello")] {
+            let p = text(&mut lua, pattern);
+            assert_eq!(call1(&mut lua, "match", &[s, p]), expected);
+        }
+        for (subject, pattern, expected) in [
+            ("q", "^[%a_]$", "q"),
+            ("_", "^[%a_]$", "_"),
+            ("1", "^[%w]$", "1"),
+            ("1", "^[%a_%w]$", "1"),
+        ] {
+            let subject = text(&mut lua, subject);
+            let pattern = text(&mut lua, pattern);
+            assert_eq!(call1(&mut lua, "match", &[subject, pattern]), expected);
+        }
+        let word = text(&mut lua, "break");
+        let pattern = text(&mut lua, "^([%a_][%w_]*)()");
+        assert_eq!(call(&mut lua, "match", &[word, pattern]), ["break", "6"]);
+
+        let s = text(&mut lua, "12345abcdef");
+        let cases: &[(&str, &[&str])] = &[
+            ("(45ab)", &["45ab"]),
+            ("cd()", &["10"]),
+            ("(23)%d%d%a(bc)", &["23", "bc"]),
+            ("%d(%d%d(%a%a)%a)%a", &["45abc", "ab"]),
+            ("%d(%d%a(%a)())%a(%x%a)", &["5ab", "b", "8", "de"]),
+            ("%d(%u%l)", &["nil"]),
+        ];
+        for &(pattern, expected) in cases {
+            let p = text(&mut lua, pattern);
+            assert_eq!(call(&mut lua, "match", &[s, p]), expected, "match({pattern})");
+        }
+        let p = text(&mut lua, "(45ab)");
+        assert_eq!(call(&mut lua, "find", &[s, p]), ["4", "7", "45ab"]);
+        let p = text(&mut lua, "cd()");
+        assert_eq!(call(&mut lua, "find", &[s, p]), ["8", "9", "10"]);
+        let p = text(&mut lua, "(23)%d%d%a(bc)");
+        assert_eq!(call(&mut lua, "find", &[s, p]), ["2", "8", "23", "bc"]);
+    }
+
+    /// The Lua 5.1 manual, section 5.4.1: classes, sets, `%b`, `%f` and anchors.
+    #[test]
+    fn patterns_follow_the_manual() {
+        let mut lua = new_lua();
+        let cases: &[(&str, &str, &str)] = &[
+            // Classes.
+            ("hello 42!", "%d%d", "42"),
+            ("hello 42!", "%a+", "hello"),
+            ("hello 42!", "%s", " "),
+            ("hello 42!", "%p", "!"),
+            ("hello 42!", "%u", "nil"),
+            ("Hello", "%u", "H"),
+            ("Hello", "%l+", "ello"),
+            ("tab\there", "%c", "\t"),
+            ("0xFe", "%x%x$", "Fe"),
+            ("a\0b", "a%zb", "a\0b"),
+            // Negated classes.
+            ("hello 42!", "%D+", "hello "),
+            ("hello", "[^aeiou]+", "h"),
+            // Sets and ranges.
+            ("hello", "[a-e]", "e"),
+            ("hello", "[%a-]+", "hello"),
+            ("a-b", "[a%-b]+", "a-b"),
+            ("]x[", "[%]]", "]"),
+            // Quantifiers.
+            ("<<x>>", "<-x", "<<x"),
+            ("aaa", "a-", ""),
+            ("abc", ".-c", "abc"),
+            // Balanced and frontier.
+            ("(nested (here))", "%b()", "(nested (here))"),
+            ("THE (quick) fox", "%f[%a]%a+", "THE"),
+            ("THE (quick) fox", "%f[%l]%a+", "quick"),
+            // Anchors.
+            ("hello", "^h", "h"),
+            ("hello", "^e", "nil"),
+            ("hello", "o$", "o"),
+            ("hello", "l$", "nil"),
+            ("hello", "^hello$", "hello"),
+            // A dollar that is not last is a literal.
+            ("a$b", "a$b", "a$b"),
+        ];
+        for &(subject, pattern, expected) in cases {
+            let s = text(&mut lua, subject);
+            let p = text(&mut lua, pattern);
+            assert_eq!(
+                call1(&mut lua, "match", &[s, p]),
+                expected,
+                "match({subject:?}, {pattern:?})"
+            );
+        }
+        // The empty match at the end of the string is reachable.
+        let s = text(&mut lua, "abc");
+        let p = text(&mut lua, "");
+        assert_eq!(call(&mut lua, "find", &[s, p, number(4.0)]), ["4", "3"]);
+        // Classes count UTF-16 units, through Java's Unicode-aware `Character` tests.
+        let nordic = text(&mut lua, "\u{c5}\u{e4}1");
+        let upper = text(&mut lua, "%u");
+        assert_eq!(call1(&mut lua, "match", &[nordic, upper]), "\u{c5}");
+        let lower = text(&mut lua, "%l");
+        assert_eq!(call1(&mut lua, "match", &[nordic, lower]), "\u{e4}");
+        let word = text(&mut lua, "%w+");
+        assert_eq!(call1(&mut lua, "match", &[nordic, word]), "\u{c5}\u{e4}1");
+        // Arabic-Indic digits are category Nd, so `Character.isDigit` accepts them; `½` is No,
+        // so it does not.
+        let eastern = text(&mut lua, "\u{664}");
+        let digit = text(&mut lua, "%d");
+        assert_eq!(call1(&mut lua, "match", &[eastern, digit]), "\u{664}");
+        let half = text(&mut lua, "\u{bd}");
+        assert_eq!(call1(&mut lua, "match", &[half, digit]), "nil");
+    }
+
+    /// Expected values from `tests/upstream/string.lua`.
+    #[test]
+    fn gsub_matches_upstream() {
+        let mut lua = new_lua();
+        let s = text(&mut lua, "Hello world");
+        let word = text(&mut lua, "(%w+)");
+        let la = text(&mut lua, "la");
+        assert_eq!(call(&mut lua, "gsub", &[s, word, la]), ["la la", "2"]);
+        let twice = text(&mut lua, "%1 %1");
+        assert_eq!(
+            call(&mut lua, "gsub", &[s, word, twice]),
+            ["Hello Hello world world", "2"]
+        );
+        let plain = text(&mut lua, "%w+");
+        let whole = text(&mut lua, "%0 %0");
+        assert_eq!(
+            call(&mut lua, "gsub", &[s, plain, whole, number(1.0)]),
+            ["Hello Hello world", "1"]
+        );
+        let sentence = text(&mut lua, "Hello world from Lua");
+        let pairs = text(&mut lua, "(%w+)%s*(%w+)");
+        let swap = text(&mut lua, "%2 %1");
+        assert_eq!(
+            call(&mut lua, "gsub", &[sentence, pairs, swap]),
+            ["world Hello Lua from", "2"]
+        );
+        // A per cent escapes itself; a trailing per cent reads the NUL past the end.
+        let a = text(&mut lua, "a");
+        let escaped = text(&mut lua, "%%");
+        assert_eq!(call(&mut lua, "gsub", &[a, a, escaped]), ["%", "1"]);
+        let dangling = text(&mut lua, "%");
+        assert_eq!(call(&mut lua, "gsub", &[a, a, dangling]), ["\0", "1"]);
+        // A number replacement converts, as `rawTostring` does.
+        let letters = text(&mut lua, "ahoj babi");
+        let set = text(&mut lua, "[ab]");
+        assert_eq!(call(&mut lua, "gsub", &[letters, set, number(1.0)]), ["1hoj 111i", "4"]);
+        let xy = text(&mut lua, "XY");
+        assert_eq!(call(&mut lua, "gsub", &[letters, set, xy]), ["XYhoj XYXYXYi", "4"]);
+        // An anchored pattern substitutes at most once.
+        let abc = text(&mut lua, "aaa");
+        let anchored = text(&mut lua, "^a");
+        let b = text(&mut lua, "b");
+        assert_eq!(call(&mut lua, "gsub", &[abc, anchored, b]), ["baa", "1"]);
+        // Zero and negative limits substitute nothing.
+        for limit in [0.0, -3.0] {
+            assert_eq!(call(&mut lua, "gsub", &[abc, a, b, number(limit)]), ["aaa", "0"]);
+        }
+        // An empty match advances one unit at a time.
+        let empty = text(&mut lua, "");
+        assert_eq!(call(&mut lua, "gsub", &[abc, empty, b]), ["bababab", "4"]);
+        // A pattern with no captures has nothing for `%1`.
+        let roman = text(&mut lua, "cxxMMMCDLVI");
+        let lowers = text(&mut lua, "%l+");
+        let group = text(&mut lua, "(%1)");
+        assert_eq!(
+            fails(&mut lua, "gsub", &[roman, lowers, group]),
+            "invalid capture index"
+        );
+    }
+
+    fn joined(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+        // Returns the argument upper-cased, to prove the match reaches a called replacement.
+        let argument = ctx.check_str(1, "joined")?;
+        let text = units_of(ctx, argument);
+        let upper = map_case(&text, true);
+        one_string(ctx, &upper)
+    }
+
+    fn nothing(_ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+        Ok(Ret::Values(0))
+    }
+
+    fn truthy(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+        ctx.push(Value::Bool(true))?;
+        Ok(Ret::Values(1))
+    }
+
+    #[test]
+    fn gsub_consults_tables_and_functions() {
+        let mut lua = new_lua();
+        // Every call back into Lua is a collection point, so run this one under stress.
+        lua.gc_stress(true);
+        let subject = text(&mut lua, "hello brave new world");
+        let word = text(&mut lua, "%w+");
+
+        let replacements = new_table(&mut lua);
+        let Value::Table(table) = replacements else {
+            unreachable!()
+        };
+        let key = text(&mut lua, "hello");
+        let value = text(&mut lua, "HI");
+        lua.heap_mut().rawset(table, key, value).unwrap();
+        assert_eq!(
+            call(&mut lua, "gsub", &[subject, word, replacements]),
+            ["HI brave new world", "4"]
+        );
+
+        let function = Value::Function(lua.register("joined", joined).unwrap());
+        assert_eq!(
+            call(&mut lua, "gsub", &[subject, word, function]),
+            ["HELLO BRAVE NEW WORLD", "4"]
+        );
+        // Nothing returned keeps the match.
+        let function = Value::Function(lua.register("nothing", nothing).unwrap());
+        assert_eq!(
+            call(&mut lua, "gsub", &[subject, word, function]),
+            ["hello brave new world", "4"]
+        );
+        // Anything that is not a string or a number lands as Java's "null".
+        let function = Value::Function(lua.register("truthy", truthy).unwrap());
+        assert_eq!(
+            call(&mut lua, "gsub", &[subject, word, function]),
+            ["null null null null", "4"]
+        );
+        // A capture, not the whole match, is what a replacement is asked about.
+        let first = text(&mut lua, "(%w)%w*");
+        let function = Value::Function(lua.register("joined", joined).unwrap());
+        assert_eq!(call(&mut lua, "gsub", &[subject, first, function]), ["H B N W", "4"]);
+        // A position capture reaches a table as the number's own text, and because what a
+        // replacement is asked about is also what is kept when it answers nothing, an unmatched
+        // position leaves the number behind rather than the word.
+        let positions = new_table(&mut lua);
+        let Value::Table(table) = positions else { unreachable!() };
+        let key = text(&mut lua, "1");
+        let value = text(&mut lua, "<1>");
+        lua.heap_mut().rawset(table, key, value).unwrap();
+        let at_start = text(&mut lua, "()%w+");
+        assert_eq!(
+            call(&mut lua, "gsub", &[subject, at_start, positions]),
+            ["<1> 7 13 17", "4"]
+        );
+        let bad = text(&mut lua, "x");
+        assert_eq!(
+            fails(&mut lua, "gsub", &[subject, word, Value::Bool(true), bad]),
+            "string/function/table expected, got true"
+        );
+    }
+
+    /// Kahlua's `checkCapture` inverts PUC Lua's test, so a back reference never matches.
+    #[test]
+    fn back_references_raise_kahluas_inverted_error() {
+        let mut lua = new_lua();
+        let s = text(&mut lua, "abcabc");
+        for pattern in ["(abc)%1", "(a)%1", "%1"] {
+            let p = text(&mut lua, pattern);
+            assert_eq!(
+                fails(&mut lua, "match", &[s, p]),
+                "invalid capture index",
+                "match({pattern})"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_patterns_report_kahluas_wording() {
+        let mut lua = new_lua();
+        let s = text(&mut lua, "abc");
+        let cases: &[(&str, &str)] = &[
+            ("%", "malformed pattern (ends with '%')"),
+            ("[a", "malformed pattern (missing ']')"),
+            ("%ba", "unbalanced pattern"),
+            ("%fa", "missing '[' after '%%f' in pattern"),
+            (")", "invalid pattern capture"),
+        ];
+        for &(pattern, expected) in cases {
+            let p = text(&mut lua, pattern);
+            assert_eq!(fails(&mut lua, "match", &[s, p]), expected, "match({pattern})");
+        }
+        // A capture left open is reported when it is pushed.
+        let open = text(&mut lua, "(a");
+        assert_eq!(fails(&mut lua, "match", &[s, open]), "unfinished capture");
+    }
+
+    #[test]
+    fn deep_patterns_fail_instead_of_overflowing() {
+        let mut lua = new_lua();
+        let s = text(&mut lua, "aaaa");
+        let p = text(&mut lua, &"a-".repeat(MAX_MATCH_DEPTH + 1));
+        assert_eq!(fails(&mut lua, "match", &[s, p]), "pattern too complex");
+        // One below the limit still matches.
+        let p = text(&mut lua, &"a-".repeat(MAX_MATCH_DEPTH - 2));
+        assert_eq!(call1(&mut lua, "match", &[s, p]), "");
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // format
+    // -----------------------------------------------------------------------------------------
+
+    #[derive(Clone, Copy)]
+    enum Arg {
+        N(f64),
+        S(&'static str),
+    }
+
+    fn format_args(lua: &mut Lua, template: &str, args: &[Arg]) -> Vec<Value> {
+        let mut values = vec![text(lua, template)];
+        for argument in args {
+            values.push(match *argument {
+                Arg::N(value) => number(value),
+                Arg::S(value) => text(lua, value),
+            });
+        }
+        values
+    }
+
+    fn formatted(lua: &mut Lua, template: &str, args: &[Arg]) -> String {
+        let values = format_args(lua, template, args);
+        call1(lua, "format", &values)
+    }
+
+    /// Expected values from `tests/upstream/format.lua`.
+    #[test]
+    fn format_matches_upstream() {
+        use Arg::{N, S};
+        let mut lua = new_lua();
+        let cases: &[(&str, &str, &[Arg])] = &[
+            ("-0.0", "%.1f", &[N(-0.0)]),
+            ("-inf", "%.1f", &[N(f64::NEG_INFINITY)]),
+            ("inf", "%.1f", &[N(f64::INFINITY)]),
+            ("nan", "%.1f", &[N(f64::NAN)]),
+            ("5,8,13,21", "%d,%d,%d,%d", &[N(5.0), N(8.0), N(13.0), N(21.0)]),
+            ("     hello", "%10s", &[S("hello")]),
+            ("     hello", "%010s", &[S("hello")]),
+            ("hello", "%1s", &[S("hello")]),
+            ("00012", "%05d", &[N(12.0)]),
+            ("12   ", "%-05d", &[N(12.0)]),
+            ("12   ", "%-5d", &[N(12.0)]),
+            ("a    ", "%-5s", &[S("a")]),
+            ("  +12", "%+5d", &[N(12.0)]),
+            ("+12", "%+1d", &[N(12.0)]),
+            ("12.1", "%1.1f", &[N(12.125)]),
+            ("12.12", "%1.2f", &[N(12.125)]),
+            ("12.125", "%1.3f", &[N(12.125)]),
+            ("12.1250", "%1.4f", &[N(12.125)]),
+            (" 12.1250", "%8.4f", &[N(12.125)]),
+            ("12.1250 ", "%-8.4f", &[N(12.125)]),
+            ("+12.1250 ", "%-+9.4f", &[N(12.125)]),
+            ("'                hell'", "'%20.4s'", &[S("hello")]),
+            ("!12.!", "!%#.0f!", &[N(12.3456)]),
+            ("!12!", "!%.0f!", &[N(12.3456)]),
+            ("!12.3!", "!%.1f!", &[N(12.3456)]),
+            ("!12.35!", "!%.2f!", &[N(12.3456)]),
+            ("!12.346!", "!%.3f!", &[N(12.3456)]),
+            ("!12.3456!", "!%.4f!", &[N(12.3456)]),
+            ("!12.34560!", "!%.5f!", &[N(12.3456)]),
+            ("!12.345600!", "!%.6f!", &[N(12.3456)]),
+            ("0173", "%.4o", &[N(123.0)]),
+            ("2322", "%.4o", &[N(1234.0)]),
+            ("0173", "%#.4o", &[N(123.0)]),
+            ("02322", "%#.4o", &[N(1234.0)]),
+            ("-0.1", "%+1.1f", &[N(-0.1)]),
+            ("+0.1", "%+1.1f", &[N(0.1)]),
+            (" 0.1", "% 1.1f", &[N(0.1)]),
+            ("-123", "% 1.0f", &[N(-123.0)]),
+            (" 123", "% 1.0f", &[N(123.0)]),
+            ("+000012.23", "%+010.2f", &[N(12.23)]),
+            ("0.0000001000", "%.10f", &[N(0.0000001)]),
+            ("0.0000001235", "%.10f", &[N(0.00000012347)]),
+            ("1.e+00", "%#.e", &[N(1.0)]),
+            ("1.235e+00", "%#.3e", &[N(1.23456)]),
+            ("1.235E+03", "%#.3E", &[N(1234.56)]),
+            ("+00000000001.235E+17", "%+020.3E", &[N(123456789123456789.0)]),
+            (
+                "+00000000001.235E-14",
+                "%+020.3E",
+                &[N(0.0000000000000123456789123456789)],
+            ),
+            ("0.0001", "%g", &[N(0.0001)]),
+            ("0.000100000", "%#g", &[N(0.0001)]),
+            ("-0.000100000", "%#g", &[N(-0.0001)]),
+            ("1e-05", "%g", &[N(0.00001)]),
+            ("1.00000e-05", "%#g", &[N(0.00001)]),
+            ("-1.00000e-05", "%#g", &[N(-0.00001)]),
+            ("1.", "%#.0g", &[N(1.2345678)]),
+            ("1.", "%#.1g", &[N(1.2345678)]),
+            ("1.2", "%#.2g", &[N(1.2345678)]),
+            ("1.23", "%#.3g", &[N(1.2345678)]),
+            ("1.", "%#.0g", &[N(1.0)]),
+            ("1.", "%#.1g", &[N(1.0)]),
+            ("1.0", "%#.2g", &[N(1.0)]),
+            ("1.00", "%#.3g", &[N(1.0)]),
+            ("100.", "%#.3g", &[N(100.0)]),
+            ("100.0", "%#.4g", &[N(100.0)]),
+            ("100.00", "%#.5g", &[N(100.0)]),
+            ("100", "%.4g", &[N(100.0)]),
+            ("1e+07", "%.4g", &[N(10000000.0)]),
+            (" 1e+07", "% .4g", &[N(10000000.0)]),
+            ("+1e+07", "%+.4g", &[N(10000000.0)]),
+            ("1.000e+07", "%#.4g", &[N(10000000.0)]),
+            ("1.09692", "%#g", &[N(1.0969153711619073)]),
+            ("5.1", "%#.2g", &[N(5.061974531368081)]),
+            ("1.23e+06", "%g", &[N(1230000.0)]),
+            ("1.23000e+06", "%#g", &[N(1230000.0)]),
+            ("                -025", "%#20.3d", &[N(-25.66494878296039)]),
+            ("             -1.e+02", "%#20.0e", &[N(-95.05946110773807)]),
+            ("2", "%.0f", &[N(2.5)]),
+            ("4", "%.0f", &[N(3.5)]),
+            ("4", "%.0f", &[N(4.5)]),
+            ("6", "%.0f", &[N(5.5)]),
+            ("0", "%d", &[N(0.2)]),
+            ("0", "%d", &[N(0.9)]),
+            ("1", "%d", &[N(1.9)]),
+            (" 19", "% 3.2d", &[N(19.0)]),
+            ("", "%.0u", &[N(0.4)]),
+            ("", "%.0o", &[N(0.4)]),
+            ("", "%.0x", &[N(0.4)]),
+            ("", "%.0X", &[N(0.4)]),
+            ("", "%.0d", &[N(0.4)]),
+            ("", "%.0i", &[N(0.4)]),
+            ("0", "%#.0o", &[N(0.0)]),
+            ("", "%#.0x", &[N(0.0)]),
+            ("", "%#.0X", &[N(0.0)]),
+            ("1", "%#.0u", &[N(1.4)]),
+            ("01", "%#.0o", &[N(1.4)]),
+            ("0x1", "%#.0x", &[N(1.4)]),
+            ("0X1", "%#.0X", &[N(1.4)]),
+            ("1", "%#.0d", &[N(1.4)]),
+            ("1", "%#.0i", &[N(1.4)]),
+            ("0x07", "%#.2x", &[N(7.0)]),
+            ("0X07", "%#.2X", &[N(7.0)]),
+            ("07", "%#.2o", &[N(7.0)]),
+            ("0x7", "%#x", &[N(7.0)]),
+            ("0X7", "%#X", &[N(7.0)]),
+            ("07", "%#o", &[N(7.0)]),
+            ("000", "%#.3x", &[N(0.0)]),
+            ("0000000001", "%#010o", &[N(1.0)]),
+            ("        01", "%#010.0o", &[N(1.0)]),
+            ("     00001", "%#010.5o", &[N(1.0)]),
+            ("   0x00001", "%#010.5x", &[N(1.0)]),
+            ("   0x00001", "%#10.5x", &[N(1.0)]),
+            ("     00001", "%010.5x", &[N(1.0)]),
+            ("     00001", "%10.5x", &[N(1.0)]),
+            ("inf", "%f", &[N(f64::INFINITY)]),
+            ("-inf", "%f", &[N(f64::NEG_INFINITY)]),
+            ("nan", "%f", &[N(f64::NAN)]),
+            ("+inf", "%+f", &[N(f64::INFINITY)]),
+            ("+inf", "%+e", &[N(f64::INFINITY)]),
+            ("+INF", "%+E", &[N(f64::INFINITY)]),
+            ("+inf", "%+g", &[N(f64::INFINITY)]),
+            ("+INF", "%+G", &[N(f64::INFINITY)]),
+            ("-inf", "%+f", &[N(f64::NEG_INFINITY)]),
+            ("-inf", "%+e", &[N(f64::NEG_INFINITY)]),
+            ("-INF", "%+E", &[N(f64::NEG_INFINITY)]),
+            ("-inf", "%+g", &[N(f64::NEG_INFINITY)]),
+            ("-INF", "%+G", &[N(f64::NEG_INFINITY)]),
+            ("1.0e+02", "%#.2g", &[N(99.9)]),
+            // The specifier table at the end of format.lua.
+            ("%", "%%", &[]),
+            ("x", "%c", &[N(120.0)]),
+            ("-1", "%d", &[N(-1.0)]),
+            ("1", "%d", &[N(1.0)]),
+            ("1", "%d", &[S("1")]),
+            ("1", "%d", &[N(1.1)]),
+            ("10", "%d", &[N(10.0)]),
+            ("255", "%d", &[N(255.0)]),
+            ("-1.000000e+00", "%e", &[N(-1.0)]),
+            ("1.000000e+00", "%e", &[S("1")]),
+            ("1.100000e+00", "%e", &[N(1.1)]),
+            ("1.000000e+01", "%e", &[N(10.0)]),
+            ("2.550000e+02", "%e", &[N(255.0)]),
+            ("-1.000000E+00", "%E", &[N(-1.0)]),
+            ("1.100000E+00", "%E", &[N(1.1)]),
+            ("2.550000E+02", "%E", &[N(255.0)]),
+            ("-1.000000", "%f", &[N(-1.0)]),
+            ("1.100000", "%f", &[N(1.1)]),
+            ("10.000000", "%f", &[N(10.0)]),
+            ("255.000000", "%f", &[N(255.0)]),
+            ("-1", "%g", &[N(-1.0)]),
+            ("1.1", "%g", &[N(1.1)]),
+            ("10", "%g", &[N(10.0)]),
+            ("255", "%g", &[N(255.0)]),
+            ("1.1", "%G", &[N(1.1)]),
+            ("-1", "%i", &[N(-1.0)]),
+            ("1", "%i", &[N(1.1)]),
+            ("1", "%o", &[N(1.1)]),
+            ("12", "%o", &[N(10.0)]),
+            ("377", "%o", &[N(255.0)]),
+            ("", "%s", &[S("")]),
+            ("abc", "%s", &[S("abc")]),
+            ("1", "%s", &[N(1.0)]),
+            ("1", "%u", &[N(1.1)]),
+            ("10", "%u", &[N(10.0)]),
+            ("255", "%u", &[N(255.0)]),
+            ("1", "%x", &[N(1.1)]),
+            ("a", "%x", &[N(10.0)]),
+            ("ff", "%x", &[N(255.0)]),
+            ("1", "%X", &[N(1.1)]),
+            ("A", "%X", &[N(10.0)]),
+            ("FF", "%X", &[N(255.0)]),
+            // %q, whose backslash escape is upstream's single backslash.
+            ("\"\\\n\"", "%q", &[S("\n")]),
+            ("\"\\r\"", "%q", &[S("\r")]),
+            ("\"\\\"\"", "%q", &[S("\"")]),
+            ("\"\t\"", "%q", &[S("\t")]),
+            ("\"\\\"", "%q", &[S("\\")]),
+        ];
+        for &(expected, template, args) in cases {
+            assert_eq!(formatted(&mut lua, template, args), expected, "format({template:?})");
+        }
+        // %c takes the low sixteen bits, so 255 is one unit.
+        let values = format_args(&mut lua, "%c", &[N(255.0)]);
+        assert_eq!(units(&mut lua, "format", &values), [255]);
+        // An unsigned conversion adds 2^32 to a negative value.
+        assert!(formatted(&mut lua, "%.0x", &[N(-1.0)]).starts_with("ffffffff"));
+    }
+
+    /// Expected values from `tests/upstream/format_generated.lua`, every line of it: each is
+    /// `testformat(expected, template, argument)` with three plain quoted strings.
+    #[test]
+    fn format_matches_the_generated_corpus() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/upstream/format_generated.lua");
+        let source = std::fs::read_to_string(path).expect("the upstream corpus is in the repository");
+        let mut lua = new_lua();
+        let mut checked = 0;
+        for line in source.lines() {
+            if !line.starts_with("testformat(") {
+                continue;
+            }
+            let parts: Vec<&str> = line.split('"').collect();
+            assert_eq!(parts.len(), 7, "unexpected corpus line {line}");
+            let (expected, template, argument) = (parts[1], parts[3], parts[5]);
+            let values = vec![text(&mut lua, template), text(&mut lua, argument)];
+            assert_eq!(
+                call1(&mut lua, "format", &values),
+                expected,
+                "format({template:?}, {argument:?})"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 2154);
+    }
+
+    #[test]
+    fn format_rejects_incomplete_and_unknown_options() {
+        let mut lua = new_lua();
+        for template in ["%", "% ", "%.", "%111", "%111.111", "%-", "%0"] {
+            let f = text(&mut lua, template);
+            assert_eq!(
+                fails(&mut lua, "format", &[f]),
+                "incomplete option to 'format'",
+                "format({template:?})"
+            );
+        }
+        for template in ["%..f", "%...f", "%y", "%\u{20ac}"] {
+            let f = text(&mut lua, template);
+            let expected = format!(
+                "invalid option '%{}' to 'format'",
+                template
+                    .chars()
+                    .nth(1 + usize::from(template.starts_with("%.")))
+                    .unwrap()
+            );
+            assert_eq!(fails(&mut lua, "format", &[f]), expected, "format({template:?})");
+        }
+    }
+
+    /// A width that upstream answers by exhausting the Java heap, and a precision that leaves it
+    /// appending zeros for ever, both fail here with the heap's own error.
+    #[test]
+    fn format_bounds_what_upstream_cannot_finish() {
+        let mut lua = new_lua();
+        let f = text(&mut lua, "%2000000000d");
+        assert_eq!(fails(&mut lua, "format", &[f, number(1.0)]), OUT_OF_MEMORY);
+        // `roundToPrecision` overflows to infinity, which upstream prints one zero at a time.
+        let f = text(&mut lua, "%.18f");
+        assert_eq!(fails(&mut lua, "format", &[f, number(1e300)]), OUT_OF_MEMORY);
+        // A precision past 2^63 makes `ipow` overflow to zero, so upstream's own answer is a
+        // zero and the precision in zeros; the port keeps it.
+        let expected = std::format!("0.{}", "0".repeat(400));
+        assert_eq!(formatted(&mut lua, "%.400f", &[Arg::N(1.5)]), expected);
+        // A value too small for `roundToSignificantNumbers` to scale reads as zero instead of
+        // spinning in its second loop.
+        assert_eq!(formatted(&mut lua, "%g", &[Arg::N(1e-320)]), "0");
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Registration and argument errors
+    // -----------------------------------------------------------------------------------------
+
+    #[test]
+    fn argument_errors_use_kahluas_wording() {
+        let mut lua = new_lua();
+        // `luaAssert(nArguments >= 1, ...)` comes before the argument is read.
+        for name in ["byte", "lower", "upper", "reverse"] {
+            assert_eq!(fails(&mut lua, name, &[]), "not enough arguments", "{name}()");
+        }
+        // The missing-argument message keeps upstream's missing space.
+        assert_eq!(fails(&mut lua, "sub", &[]), "missing argument #1to 'sub'");
+        assert_eq!(fails(&mut lua, "sub", &[number(1.0)]), "missing argument #2to 'sub'");
+        assert_eq!(fails(&mut lua, "gsub", &[]), "missing argument #1to 'gsub'");
+        let a = text(&mut lua, "a");
+        assert_eq!(fails(&mut lua, "gsub", &[a, a]), "missing argument #3to 'gsub'");
+        assert_eq!(fails(&mut lua, "format", &[]), "missing argument #1to 'format'");
+        let d = text(&mut lua, "%d");
+        assert_eq!(fails(&mut lua, "format", &[d]), "missing argument #2to 'format'");
+        // A value that is neither a string nor a number is reported as "got nil", as
+        // `KahluaUtil.getStringArg` does.
+        let table = new_table(&mut lua);
+        assert_eq!(
+            fails(&mut lua, "sub", &[table, number(1.0)]),
+            "bad argument #1 to 'sub' (string expected, got nil)"
+        );
+        assert_eq!(
+            fails(&mut lua, "char", &[table]),
+            "bad argument #1 to 'char' (double expected, got nil)"
+        );
+        let s = text(&mut lua, "x");
+        assert_eq!(
+            fails(&mut lua, "find", &[s, table]),
+            "bad argument #2 to 'find' (string expected, got nil)"
+        );
+        assert_eq!(
+            fails(&mut lua, "match", &[s, table]),
+            "bad argument #2 to 'match' (string expected, got nil)"
+        );
+    }
+
+    #[test]
+    fn the_library_is_its_own_index() {
+        let mut lua = new_lua();
+        let library = lua.get_global("string");
+        let Value::Table(table) = library else {
+            panic!("string library is a table")
+        };
+        let key = text(&mut lua, "__index");
+        assert_eq!(lua.heap().rawget(table, key), library);
+        for name in [
+            "sub", "char", "byte", "lower", "upper", "reverse", "format", "find", "match", "gsub",
+        ] {
+            let key = text(&mut lua, name);
+            assert!(
+                matches!(lua.heap().rawget(table, key), Value::Function(_)),
+                "string.{name} is a function"
+            );
+        }
+        // The same table is the metatable of every string.
+        let getmetatable = lua.get_global("getmetatable");
+        let s = text(&mut lua, "x");
+        assert_eq!(lua.call(getmetatable, &[s]).unwrap(), [library]);
+    }
+
+    /// `("Hello"):upper()` compiled by hand, so the method call goes through the VM's own
+    /// string metatable rather than through this module.
+    #[test]
+    fn methods_reach_the_library_through_the_metatable() {
+        let mut lua = new_lua();
+        let proto = Proto {
+            source: "fixture".into(),
+            line_defined: 0,
+            last_line_defined: 0,
+            num_upvalues: 0,
+            num_params: 0,
+            is_vararg: false,
+            max_stack_size: 4,
+            lines: (1..=4).collect(),
+            code: vec![
+                abx(OP_LOADK, 0, 0),
+                abc(OP_SELF, 1, 0, BITRK | 1),
+                abc(OP_CALL, 1, 2, 2),
+                abc(OP_RETURN, 1, 2, 0),
+            ],
+            constants: vec![
+                Constant::String("Hello".encode_utf16().collect()),
+                Constant::String("upper".encode_utf16().collect()),
+            ],
+            protos: Vec::new(),
+            local_vars: Vec::new(),
+            upvalue_names: Vec::new(),
+        };
+        let closure = lua.load_proto(proto, "fixture").unwrap();
+        let values = lua.call(closure, &[]).unwrap();
+        assert_eq!(
+            values.iter().map(|&value| show(&lua, value)).collect::<Vec<_>>(),
+            ["HELLO"]
+        );
+    }
+}
