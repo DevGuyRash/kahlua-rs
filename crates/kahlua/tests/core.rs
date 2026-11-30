@@ -647,11 +647,7 @@ fn pcall_is_a_yield_barrier_as_upstream_coroutine_lua_asserts() {
     );
     // The barrier is inherited, so a closure called under pcall cannot yield either.
     let inner = proto(
-        vec![
-            abx(OP_GETGLOBAL, 0, 0),
-            abc(OP_CALL, 0, 1, 1),
-            abc(OP_RETURN, 0, 1, 0),
-        ],
+        vec![abx(OP_GETGLOBAL, 0, 0), abc(OP_CALL, 0, 1, 1), abc(OP_RETURN, 0, 1, 0)],
         vec![text("yield_value")],
         1,
         0,
@@ -1025,34 +1021,53 @@ fn coroutine_error_stringifies_the_original_value() {
 
 #[test]
 fn pcall_catches_the_error_whenever_it_got_as_far_as_calling() {
-    // Sweep the headroom a memory limit leaves. A limit tight enough to stop pcall before the call
-    // is told apart from one that lets the error escape the pcall that should have caught it by
-    // whether the callee ran at all.
+    // Sweep the headroom a memory limit leaves. The callee fills a table the globals hold, so the
+    // bytes it charged are still charged when the error reaches pcall, and the headroom left at
+    // that moment walks through the whole range as the limit moves. A limit tight enough to stop
+    // pcall before the call is told apart from one that lets the error escape the pcall that should
+    // have caught it by whether the callee ran at all.
+    //
+    // Catching needs room for pcall's four results, which is why this is not obvious: the property
+    // holds because unwinding pops two call frames first, and a `Frame` is larger than the three
+    // stack slots the results still need. This guards that, so a smaller frame cannot quietly make
+    // an out-of-memory error escape the pcall that should have caught it.
     static RAN: AtomicUsize = AtomicUsize::new(0);
 
-    fn boom(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+    fn grow(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         RAN.fetch_add(1, Ordering::Relaxed);
-        Err(ctx.error_str("boom"))
+        let Value::Table(store) = ctx.arg(1) else {
+            panic!("expected the store")
+        };
+        for index in 0.. {
+            ctx.heap()
+                .rawset(store, Value::Number(f64::from(index)), Value::Bool(true))?;
+        }
+        unreachable!("the table grows until the limit stops it")
     }
 
-    let mut lua = new_lua();
-    let boom = Value::Function(lua.register("boom", boom).unwrap());
-    let pcall = lua.get_global("pcall");
     let mut caught = 0;
-    for extra in 0..400 {
+    for extra in 0..600 {
+        let mut lua = new_lua();
+        let grow = Value::Function(lua.register("grow", grow).unwrap());
+        let store = Value::Table(lua.heap_mut().new_table().unwrap());
+        lua.set_global("store", store).unwrap();
+        let pcall = lua.get_global("pcall");
         RAN.store(0, Ordering::Relaxed);
         lua.set_memory_limit(lua.heap().memory_used() + extra);
-        let outcome = lua.call(pcall, &[boom]);
+        let outcome = lua.call(pcall, &[grow, store]);
         lua.set_memory_limit(None);
         if RAN.load(Ordering::Relaxed) == 0 {
             continue;
         }
         let values = outcome.unwrap_or_else(|error| panic!("the error escaped pcall at +{extra}: {error}"));
         assert_eq!(values[0], Value::Bool(false));
-        assert_eq!(as_text(&lua, values[1]), "boom");
+        assert_eq!(as_text(&lua, values[1]), "not enough memory");
         caught += 1;
     }
-    assert!(caught > 0, "no limit in the sweep let pcall reach the call");
+    assert!(
+        caught > 100,
+        "only {caught} limits in the sweep let pcall reach the call"
+    );
 }
 
 #[test]

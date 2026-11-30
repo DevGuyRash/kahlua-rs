@@ -11,9 +11,6 @@ pub(super) enum Args<'a> {
     Stack(usize, usize),
 }
 
-/// `false`, the error value, the trace and the exception: pcall's four results.
-const PCALL_RESULTS: usize = 4;
-
 #[derive(Clone, Copy)]
 pub(super) enum CallStyle {
     Direct,
@@ -314,12 +311,6 @@ impl Vm {
                 }
             }
             NativeCode::ProtectedCall => {
-                // Kahlua writes pcall's four results into a stack it has already grown
-                // (KahluaThread.java:1232–1236), so catching cannot fail for want of room. Reserve
-                // them before the call: a limit met here is pcall's own failure to start, which is
-                // what Kahlua would raise, not an error escaping the pcall that should catch it.
-                let reserved = (frame.start + PCALL_RESULTS).max(self.active().stack.len());
-                self.stack_resize(reserved)?;
                 self.active_mut().frames.last_mut().unwrap().kind = FrameKind::Protected;
                 let fun = self.active().stack.get(frame.base).copied().unwrap_or(Value::Nil);
                 self.start_call(
@@ -373,10 +364,7 @@ impl Vm {
                 Err(error) => Err(error),
             }
         } else {
-            let to = self
-                .active()
-                .suspended
-                .expect("suspended coroutine has a continuation");
+            let to = self.active().suspended.expect("suspended coroutine has a continuation");
             // The suspended native's result area was removed when it yielded.
             let start = self.active().stack.len();
             match self.stack_resize(start + args.len()) {
