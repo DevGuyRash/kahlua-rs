@@ -92,7 +92,23 @@ fn embedding_and_base_environment() {
         as_text(&lua, lua.get_global("_VERSION")),
         "Kahlua 2.1.0 for Lua 5.1 (J2SE)"
     );
-    assert_eq!(lua.get_global("math"), Value::Nil);
+    // A bare state has the native libraries and nothing the Lua sources add, so math.pi is there while
+    // math.max, assert and pairs, which stdlib.lua defines, are not.
+    assert!(matches!(lua.get_global("math"), Value::Table(_)), "math");
+    assert!(matches!(lua.get_global("newrandom"), Value::Function(_)), "newrandom");
+    let chunk = lua
+        .load("return math.pi, math.huge, math.max, assert, pairs", "fixture")
+        .unwrap();
+    assert_eq!(
+        lua.call(chunk, &[]).unwrap(),
+        [
+            Value::Number(std::f64::consts::PI),
+            Value::Number(f64::INFINITY),
+            Value::Nil,
+            Value::Nil,
+            Value::Nil,
+        ]
+    );
     for name in [
         "pcall",
         "print",

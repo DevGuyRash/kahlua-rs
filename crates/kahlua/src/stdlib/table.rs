@@ -1,6 +1,8 @@
 //! `TableLib`: Kahlua's table library, including its own `pairs`.
 
-use crate::{Ctx, Error, Lua, NativeFn, Ret, TableCursor, TableRef, Value, number::number_to_string};
+use kahlua_java::number_to_string;
+
+use crate::{Ctx, Error, Lua, NativeFn, Ret, TableCursor, TableRef, Value};
 
 pub fn register(lua: &mut Lua) -> Result<(), Error> {
     let table = lua.heap_mut().new_table()?;

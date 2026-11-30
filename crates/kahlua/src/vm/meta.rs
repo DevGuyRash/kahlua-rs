@@ -4,10 +4,9 @@ use super::{
     ReturnTo, Vm,
     execute::{Args, CallStyle},
 };
-use crate::{
-    Error, TableRef, Value, ValueType,
-    number::{number_to_string, parse_number},
-};
+use kahlua_java::{double_to_string, number_to_string, strict, tonumber};
+
+use crate::{Error, StrRef, TableRef, Value, ValueType};
 
 const MAX_INDEX_RECURSION: usize = 100;
 
@@ -21,6 +20,11 @@ impl Vm {
         match value {
             Value::Table(table) => self.heap.table(table).metatable(),
             Value::Nil => None,
+            // One class metatable per object, as `__classmetatables` gives it, before the type's own.
+            Value::Userdata(user) => self
+                .heap
+                .userdata_metatable(user)
+                .or(self.metatables[value.kind() as usize]),
             _ => self.metatables[value.kind() as usize],
         }
     }
@@ -112,9 +116,16 @@ impl Vm {
     pub(crate) fn raw_number(&self, value: Value) -> Option<f64> {
         match value {
             Value::Number(n) => Some(n),
-            Value::Str(s) => parse_number(&self.heap.string(s).to_utf8_lossy(), 10),
+            Value::Str(s) => self.string_to_number(s),
             _ => None,
         }
+    }
+
+    /// `KahluaUtil.tonumber(s)`: Java's `Double.valueOf` over the string's own code units, then Kahlua's
+    /// fallback for a string ending in `nan` or `inf`.
+    pub(crate) fn string_to_number(&self, string: StrRef) -> Option<f64> {
+        let units: Vec<u16> = self.heap.string(string).units().collect();
+        tonumber(&units, 10)
     }
 
     pub(crate) fn raw_string(&mut self, value: Value) -> Result<Option<crate::StrRef>, Error> {
@@ -134,13 +145,9 @@ impl Vm {
                 OP_DIV => x / y,
                 OP_MOD if y == 0.0 => f64::NAN,
                 OP_MOD => x - f64::from((x / y) as i32) * y,
-                OP_POW => {
-                    if x.abs() == 1.0 && (y.is_infinite() || y.is_nan()) {
-                        f64::NAN
-                    } else {
-                        x.powf(y)
-                    }
-                }
+                // `Platform.pow` is `Math.pow`, which is not Rust's `powf`: it differs in the last bit, and
+                // it answers NaN for a magnitude of one raised to an infinity.
+                OP_POW => strict::pow(x, y),
                 _ => unreachable!(),
             };
             self.set(dest, Value::Number(value));
@@ -260,10 +267,9 @@ impl Vm {
             Value::Nil => if lua_nil { "nil" } else { "null" }.into(),
             Value::Str(s) => self.heap.string(s).to_utf8_lossy(),
             Value::Bool(b) => b.to_string(),
-            Value::Number(n) if n.is_nan() => "NaN".into(),
-            Value::Number(n) if n.is_infinite() => if n.is_sign_negative() { "-Infinity" } else { "Infinity" }.into(),
-            Value::Number(n) if n.fract() == 0.0 && n.abs() < 1e7 => format!("{n:.1}"),
-            Value::Number(n) => number_to_string(n),
+            // Java's string concatenation calls String.valueOf, which is Double.toString: "NaN",
+            // "Infinity", "3.0", "1.0E7". This is not Lua's tostring, which would give "3" and "1e+07".
+            Value::Number(n) => double_to_string(n),
             Value::Table(t) => format!("table 0x{}", t.index),
             Value::Function(f) if f.is_native() => self.heap.native(f).name.to_string(),
             Value::Function(f) => {

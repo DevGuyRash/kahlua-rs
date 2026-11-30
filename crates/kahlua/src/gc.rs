@@ -72,6 +72,10 @@ impl Vm {
                     gray.extend(co.open.values().copied().map(Edge::Upvalue));
                 }
                 Edge::Value(Value::Userdata(reference)) if heap.userdata.mark(reference.into()) => {
+                    gray.extend(
+                        heap.userdata_metatable(reference)
+                            .map(|table| Edge::Value(Value::Table(table))),
+                    );
                     if let Some(error) = heap.userdata::<crate::Error>(reference) {
                         gray.push(Edge::Value(error.value));
                     }
