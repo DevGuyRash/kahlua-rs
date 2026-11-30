@@ -63,6 +63,7 @@ impl Lua {
         // (se.krka.kahlua.test.UserdataArray), not part of the language.
         crate::stdlib::math::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::base::register(&mut lua).expect("new heap has no memory limit");
+        crate::stdlib::random::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::string::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::coroutine::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::os::register(&mut lua).expect("new heap has no memory limit");
