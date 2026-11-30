@@ -301,7 +301,20 @@ impl Heap {
                 }
             }
             Value::Thread(t) => format!("se.krka.kahlua.vm.Coroutine@{:x}", t.index),
-            Value::Userdata(u) => format!("userdata 0x{}", u.index),
+            // `KahluaThread.pcall`'s fourth result is the Java exception itself, and
+            // `Throwable.toString()` is "<class>: <getMessage()>". `KahluaException` carries the
+            // value `error` raised and answers its `toString` ("nil" for none); everything else
+            // Kahlua raises is a `RuntimeException` over a message.
+            Value::Userdata(u) => match self.userdata::<Error>(u) {
+                Some(error) => match &error.message {
+                    Some(message) => format!("java.lang.RuntimeException: {message}"),
+                    None => format!(
+                        "se.krka.kahlua.vm.KahluaException: {}",
+                        self.java_string(error.value, true)
+                    ),
+                },
+                None => format!("userdata 0x{}", u.index),
+            },
         }
     }
 

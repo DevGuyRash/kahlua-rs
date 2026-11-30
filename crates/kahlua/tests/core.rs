@@ -1329,6 +1329,45 @@ fn an_error_that_leaves_the_vm_renders_its_value_as_kahlua_renders_it() {
     assert_eq!(error.value, table);
 }
 
+/// `KahluaThread.pcall` returns `{ false, errorMessage, stackTrace, exception }`, and the fourth is
+/// the Java exception itself (KahluaThread.java:1218–1237). `Throwable.toString()` is
+/// "<class name>: <getMessage()>"; `BaseLib.error` raises a `KahluaException`, whose `getMessage` is
+/// the raised value's own `toString` (KahluaException.java:35–40), and everything the VM itself
+/// refuses is a `RuntimeException` over the message (`KahluaUtil.fail`).
+#[test]
+fn the_fourth_pcall_result_reads_as_a_java_throwable() {
+    let mut lua = Lua::new();
+    let shown = |lua: &mut Lua, body: &str| {
+        let source = format!(
+            "local ok, message, trace, exception = pcall(function() {body} end)
+             return tostring(ok) .. '|' .. tostring(message) .. '|' .. type(exception) .. '|' .. tostring(exception)"
+        );
+        let chunk = lua.load(&source, "fixture").expect("compiles");
+        match lua.call(chunk, &[]).expect("pcall catches").first() {
+            Some(&Value::Str(text)) => lua.heap().string(text).to_utf8_lossy(),
+            other => panic!("{body} gave {other:?}"),
+        }
+    };
+    assert_eq!(
+        shown(&mut lua, "error('boom')"),
+        "false|boom|userdata|se.krka.kahlua.vm.KahluaException: boom"
+    );
+    // The raised value reaches Lua untouched, so `tostring` gives Kahlua's own number text while the
+    // exception gives Java's.
+    assert_eq!(
+        shown(&mut lua, "error(1e7)"),
+        "false|10000000|userdata|se.krka.kahlua.vm.KahluaException: 1.0E7"
+    );
+    assert_eq!(
+        shown(&mut lua, "error(nil)"),
+        "false|nil|userdata|se.krka.kahlua.vm.KahluaException: nil"
+    );
+    assert_eq!(
+        shown(&mut lua, "local t = nil return t.x"),
+        "false|attempted index of non-table: null|userdata|java.lang.RuntimeException: attempted index of non-table: null"
+    );
+}
+
 #[test]
 fn errors_carry_their_kind_and_the_innermost_lua_position() {
     let mut lua = new_lua();
