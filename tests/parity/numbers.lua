@@ -1,0 +1,67 @@
+-- Numbers: text in, text out, and the corners of arithmetic.
+-- Every line is ASCII, so the file's encoding and the output stream's never enter into it.
+
+local function show(label, value)
+	print(label, tostring(value))
+end
+
+local literals = {
+	0, 1, -1, 7, 10, 100, 1000, 65535,
+	0.5, 0.1, 0.001, 1 / 3, 2 / 3, 1.5, -1.5, 3.14159265358979,
+	1e13, 1e14, 1e15, 1e16, 1e100, 1e-5, 1.5e-5, 1e-300,
+	123456789012345, 1234567890123456, 1234567,
+	2 ^ 31, 2 ^ 31 - 1, -(2 ^ 31), 2 ^ 52, 2 ^ 53, 2 ^ 53 + 1, 2 ^ 62, 2 ^ 63,
+	1 / 0, -1 / 0, 0 / 0, 1.7976931348623157e308, 5e-324,
+	0x10, 0xff, 0xFFFFFFFF,
+}
+for i = 1, #literals do
+	show("tostring " .. i, literals[i])
+end
+
+local zero = 0
+show("minus zero", -zero)
+show("minus zero divided", 1 / -zero)
+show("integral float", 3.0)
+show("huge integral", 1e14 + 1)
+
+-- tostring then back again.
+for i = 1, #literals do
+	local value = literals[i]
+	local back = tonumber(tostring(value))
+	print("roundtrip " .. i, back == value, tostring(back))
+end
+
+local texts = {
+	"0", "10", " 10 ", "10 ", "\t10\n", "\n", "", " ",
+	"0x10", "0X1A", "-0x10", "0x", "1e2", "1E2", "1e", ".5", "5.", "+5", "-5", "- 5",
+	"inf", "-inf", "INF", "Infinity", "-Infinity", "NaN", "nan", "-nan",
+	"10d", "10f", "10D", "10F", "0x1p4", "0x1.8p1", "abc", "1,5", "5e-1",
+	"1e400", "-1e400", "999999999999999999999", "  -3.5  ", "3.5.5", "--5",
+}
+for i = 1, #texts do
+	print("tonumber " .. i, tostring(tonumber(texts[i])))
+end
+
+local bases = {
+	{ "ff", 16 }, { "FF", 16 }, { "z", 36 }, { "Z", 36 }, { "10", 2 }, { "12", 8 }, { "19", 8 },
+	{ "-ff", 16 }, { "0x10", 16 }, { "", 10 }, { " 7 ", 10 }, { "7", 10 }, { "7", 1 }, { "7", 37 },
+	{ "7", 0 }, { "11", 16 }, { "7f", 16 }, { "100", 10 },
+}
+for i = 1, #bases do
+	print("base " .. i, pcall(tonumber, bases[i][1], bases[i][2]))
+end
+print("tonumber number base", pcall(tonumber, 10, 16))
+print("tonumber no args", pcall(tonumber))
+
+print("mod", 5 % 3, -5 % 3, 5 % -3, -5 % -3, 5.5 % 2, -5.5 % 2, 0 % 3)
+print("mod edges", tostring(5 % 0), tostring(0 % 0), tostring(5 % (1 / 0)), tostring((1 / 0) % 5), tostring((0 / 0) % 2))
+print("pow", 2 ^ 10, 2 ^ 0.5, (-2) ^ 2, (-2) ^ 3, 2 ^ -1, 0 ^ 0, 1 ^ (1 / 0))
+print("pow edges", tostring((-8) ^ (1 / 3)), tostring(0 ^ -1), tostring((1 / 0) ^ 0), tostring(2 ^ 1024), tostring((-0) ^ 2))
+print("unary minus", tostring(-(0 / 0)), tostring(-(1 / 0)), -(-5))
+print("divide", tostring(1 / 0), tostring(-1 / 0), tostring(0 / 0), 7 / 2, -7 / 2, 6 / 3)
+print("equality", 0 == -zero, 1 / 0 == 1 / 0, 0 / 0 == 0 / 0, 0 / 0 ~= 0 / 0, 1 == 1.0)
+print("compare", 1 < 2, 2 <= 2, 2 < 2, -1 / 0 < 0, 0 < 1 / 0, 0 / 0 < 1, 0 / 0 <= 0 / 0)
+print("concat", 1 .. "", 1.5 .. "", (1 / 3) .. "", (1 / 0) .. "", 1e15 .. "", -0.0 .. "")
+print("coerce", "10" + 1, "0x10" + 0, " 10 " + 1, "1e2" * 2, "-3" - 1, "2" ^ "3", "10" / "4")
+print("coerce mod", "7" % "4", -("3"))
+print("int truncation", 2 ^ 53 == 2 ^ 53 + 1, 2 ^ 53 + 2 == 2 ^ 53)
