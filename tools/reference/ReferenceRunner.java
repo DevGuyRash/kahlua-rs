@@ -34,6 +34,12 @@ public final class ReferenceRunner {
         J2SEPlatform platform = J2SEPlatform.getInstance();
         KahluaTable env = platform.newEnvironment();
         KahluaThread thread = new KahluaThread(System.out, platform, env);
+        // Project Zomboid's Kahlua checks which Java thread owns the interpreter; upstream has no such field.
+        try {
+            KahluaThread.class.getField("debugOwnerThread").set(thread, Thread.currentThread());
+        } catch (NoSuchFieldException ignored) {
+            // upstream Kahlua2
+        }
         KahluaTable loaded = platform.newTable();
         env.rawset("require", (JavaFunction) (frame, count) -> {
             String name = (String) frame.get(0);
