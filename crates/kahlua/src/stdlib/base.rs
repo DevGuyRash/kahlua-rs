@@ -1,4 +1,8 @@
-use crate::{Ctx, Error, Lua, NativeFn, Ret, Value, number::parse_number, vm::NativeCode};
+use crate::{
+    Ctx, Error, Lua, NativeFn, Ret, Value,
+    number::parse_number,
+    vm::{Name, NativeCode},
+};
 
 pub fn register(lua: &mut Lua) -> Result<(), Error> {
     let functions: &[(&str, NativeFn)] = &[
@@ -119,7 +123,7 @@ fn tonumber(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 fn getmetatable(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     require_count(ctx, 1)?;
     let value = ctx.arg(1);
-    let protected = ctx.vm.meta(value, "__metatable");
+    let protected = ctx.vm.meta(value, Name::Metatable);
     let meta = if protected.is_nil() {
         ctx.vm.metatable(value).map_or(Value::Nil, Value::Table)
     } else {
@@ -140,7 +144,7 @@ fn setmetatable(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         return Err(Error::runtime("Expected table, got nil"));
     }
     if let Some(old_meta) = ctx.vm.metatable(object) {
-        let key = Value::Str(ctx.heap().intern("__metatable")?);
+        let key = Value::Str(ctx.vm.name(Name::Metatable));
         if !ctx.index(Value::Table(old_meta), key)?.is_nil() {
             return Err(Error::runtime("cannot change a protected metatable"));
         }

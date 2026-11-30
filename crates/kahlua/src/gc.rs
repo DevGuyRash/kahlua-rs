@@ -27,6 +27,7 @@ impl Vm {
                 .flatten()
                 .map(|&table| Edge::Value(Value::Table(table))),
         );
+        gray.extend(self.names.iter().map(|&name| Edge::Value(Value::Str(name))));
         gray.extend([
             Edge::Value(Value::Table(self.globals)),
             Edge::Value(Value::Table(self.registry)),
@@ -70,7 +71,7 @@ impl Vm {
                             .iter()
                             .map(|frame| Edge::Value(Value::Function(frame.function))),
                     );
-                    gray.extend(co.open.values().copied().map(Edge::Upvalue));
+                    gray.extend(co.open.iter().map(|&(_, reference)| Edge::Upvalue(reference)));
                 }
                 Edge::Value(Value::Userdata(reference)) if heap.userdata.mark(reference.into()) => {
                     if let Some(error) = heap.userdata::<crate::Error>(reference) {

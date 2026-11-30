@@ -2,7 +2,9 @@ use std::{mem::size_of, sync::atomic::Ordering};
 
 use kahlua_compiler::opcode::*;
 
-use super::{Ctx, Frame, FrameKind, MAX_FRAMES, MAX_NATIVE_DEPTH, MAX_STACK, NativeCode, Ret, ReturnTo, UpValue, Vm};
+use super::{
+    Ctx, Frame, FrameKind, MAX_FRAMES, MAX_NATIVE_DEPTH, MAX_STACK, NativeCode, Ret, ReturnTo, UpValue, Vm, meta::Name,
+};
 use crate::{CoRef, Error, FnRef, Value, heap::OUT_OF_MEMORY, value::ProtoRef};
 
 #[derive(Clone, Copy)]
@@ -92,7 +94,7 @@ impl Vm {
             Value::Nil if matches!(style, CallStyle::Bytecode) => return Err(Error::runtime("Tried to call nil")),
             Value::Nil => return Err(Error::runtime("tried to call nil")),
             _ if matches!(style, CallStyle::Direct) => return Err(Error::runtime("tried to call a non-function")),
-            _ => match self.meta(fun, "__call") {
+            _ => match self.meta(fun, Name::Call) {
                 Value::Function(function) => (function, Some(fun)),
                 Value::Nil => {
                     return Err(Error::runtime(format!(
@@ -128,12 +130,9 @@ impl Vm {
         };
         let start = if let Some(previous) = previous {
             previous.start
-        } else if let Some(base) = reuse.filter(|&base| {
-            self.active()
-                .open
-                .last_key_value()
-                .is_none_or(|(&index, _)| index < base)
-        }) {
+        } else if let Some(base) =
+            reuse.filter(|&base| self.active().open.last().is_none_or(|&(index, _)| index < base))
+        {
             base
         } else {
             self.active().stack.len()
@@ -637,7 +636,7 @@ impl Vm {
                 if let Some(n) = self.raw_number(value) {
                     self.set(ra, Value::Number(-n));
                 } else {
-                    self.meta_call(self.meta(value, "__unm"), [value, Value::Nil, Value::Nil], one)?;
+                    self.meta_call(self.meta(value, Name::Unm), [value, Value::Nil, Value::Nil], one)?;
                 }
             }
             OP_NOT => self.set(ra, Value::Bool(!self.get(rb).truthy())),
@@ -647,7 +646,7 @@ impl Vm {
                     Value::Table(table) => self.set(ra, Value::Number(self.heap.table(table).len() as f64)),
                     Value::Str(string) => self.set(ra, Value::Number(self.heap.string(string).len() as f64)),
                     _ => {
-                        let fun = self.meta(value, "__len");
+                        let fun = self.meta(value, Name::Len);
                         if fun.is_nil() {
                             return Err(Error::runtime("__len not defined for operand"));
                         }

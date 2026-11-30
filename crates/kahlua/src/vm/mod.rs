@@ -4,7 +4,6 @@ mod meta;
 mod validate;
 
 use std::{
-    collections::BTreeMap,
     mem::size_of,
     sync::{Arc, atomic::AtomicBool},
 };
@@ -16,6 +15,7 @@ use crate::{
 };
 
 pub use context::Ctx;
+pub(crate) use meta::Name;
 
 pub type NativeFn = fn(&mut Ctx<'_>) -> Result<Ret, Error>;
 
@@ -123,7 +123,10 @@ pub(crate) struct Coroutine {
     pub entry: Option<FnRef>,
     pub stack: Vec<Value>,
     pub frames: Vec<Frame>,
-    pub open: BTreeMap<usize, UpRef>,
+    /// The upvalues still pointing into this coroutine's stack, by ascending stack index, as
+    /// Kahlua's `Coroutine.liveUpvalues` vector is. Captures arrive in ascending order and
+    /// closes pop from the end, so both ends are the cheap end.
+    pub open: Vec<(usize, UpRef)>,
     suspended: Option<ReturnTo>,
 }
 
@@ -135,7 +138,7 @@ impl Coroutine {
             parent: None,
             stack: Vec::new(),
             frames: Vec::new(),
-            open: BTreeMap::new(),
+            open: Vec::new(),
             suspended: None,
         }
     }
@@ -167,6 +170,8 @@ pub(crate) struct Vm {
     pub globals: TableRef,
     pub registry: TableRef,
     pub metatables: [Option<TableRef>; 8],
+    /// The keys the VM looks up, interned once. Indexed by [`Name`].
+    pub names: Box<[crate::StrRef]>,
     pub main: CoRef,
     pub current: CoRef,
     pub pins: std::collections::HashMap<u64, Value>,
@@ -229,25 +234,26 @@ impl Vm {
     }
 
     fn close_upvalues(&mut self, base: usize) {
-        while let Some((&index, &reference)) = self.active().open.last_key_value() {
+        while let Some(&(index, reference)) = self.active().open.last() {
             if index < base {
                 break;
             }
             let value = self.active().stack[index];
             *self.heap.upvalues.get_mut(reference.into()) = UpValue::Closed(value);
-            self.active_mut().open.pop_last();
+            self.active_mut().open.pop();
             self.heap.bytes -= OPEN_UPVALUE_BYTES;
         }
     }
 
     fn capture(&mut self, index: usize) -> Result<UpRef, Error> {
-        if let Some(&reference) = self.active().open.get(&index) {
-            return Ok(reference);
-        }
+        let at = match self.active().open.binary_search_by_key(&index, |&(at, _)| at) {
+            Ok(found) => return Ok(self.active().open[found].1),
+            Err(at) => at,
+        };
         self.heap.charge(OPEN_UPVALUE_BYTES)?;
         match self.heap.new_upvalue(UpValue::Open(self.current, index), 0) {
             Ok(reference) => {
-                self.active_mut().open.insert(index, reference);
+                self.active_mut().open.insert(at, (index, reference));
                 Ok(reference)
             }
             Err(error) => {

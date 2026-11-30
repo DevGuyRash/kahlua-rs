@@ -1,4 +1,8 @@
-use super::{Frame, NativeClosure, NativeCode, Vm, execute::CallStyle, meta::Lookup};
+use super::{
+    Frame, NativeClosure, NativeCode, Vm,
+    execute::CallStyle,
+    meta::{Lookup, Name},
+};
 use crate::{Error, Heap, StrRef, TableRef, Value, ValueType, value::FnRef};
 
 /// The arguments and result stack of one native call.
@@ -126,7 +130,7 @@ impl Ctx<'_> {
             }
             Value::Nil | Value::Bool(_) => self.vm.java_string(value, true),
             _ => {
-                let fun = self.vm.meta(value, "__tostring");
+                let fun = self.vm.meta(value, Name::ToString);
                 if !fun.is_nil() {
                     let result = self.call_meta(fun, [value, Value::Nil, Value::Nil])?;
                     if matches!(result, Value::Nil | Value::Str(_)) {

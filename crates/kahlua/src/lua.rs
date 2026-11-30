@@ -4,7 +4,7 @@ use crate::{
     Clock, CoRef, Error, FnRef, Heap, NativeFn, Proto, TableRef, Value, ValueType,
     heap::OUT_OF_MEMORY,
     output::Output,
-    vm::{Coroutine, NativeClosure, NativeCode, Vm},
+    vm::{Coroutine, Name, NativeClosure, NativeCode, Vm},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,6 +29,11 @@ impl Lua {
             .expect("new heap has no memory limit");
         let oom = Value::Str(heap.intern(OUT_OF_MEMORY).expect("new heap has no memory limit"));
         let empty = Value::Str(heap.intern("").expect("new heap has no memory limit"));
+        let names = Name::ALL
+            .iter()
+            .map(|name| heap.intern(name.text()))
+            .collect::<Result<Box<[_]>, Error>>()
+            .expect("new heap has no memory limit");
         let mut lua = Self {
             vm: Vm {
                 heap,
@@ -39,6 +44,7 @@ impl Lua {
                 oom,
                 empty,
                 metatables: [None; 8],
+                names,
                 pins: Default::default(),
                 stress: false,
                 collect_requested: false,

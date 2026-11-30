@@ -11,6 +11,52 @@ use crate::{
 
 const MAX_INDEX_RECURSION: usize = 100;
 
+macro_rules! names {
+    ($($variant:ident => $text:literal),+ $(,)?) => {
+        /// The keys the VM itself looks up. The state interns them once and holds them, so a
+        /// metamethod lookup costs a metatable read and one raw get, not a hash and a probe.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub(crate) enum Name {
+            $($variant),+
+        }
+
+        impl Name {
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            pub(crate) const fn text(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+        }
+    };
+}
+
+names! {
+    Index => "__index",
+    NewIndex => "__newindex",
+    Call => "__call",
+    Add => "__add",
+    Sub => "__sub",
+    Mul => "__mul",
+    Div => "__div",
+    Mod => "__mod",
+    Pow => "__pow",
+    Unm => "__unm",
+    Concat => "__concat",
+    Len => "__len",
+    Eq => "__eq",
+    Lt => "__lt",
+    Le => "__le",
+    ToString => "__tostring",
+    Metatable => "__metatable",
+    ClassMetatables => "__classmetatables",
+}
+
+/// The metamethod of each opcode in `OP_ADD..=OP_POW`, and of each in `OP_EQ..=OP_LE`.
+const ARITHMETIC: [Name; 6] = [Name::Add, Name::Sub, Name::Mul, Name::Div, Name::Mod, Name::Pow];
+const COMPARISON: [Name; 3] = [Name::Eq, Name::Lt, Name::Le];
+
 pub(super) enum Lookup {
     Value(Value),
     Call(Value),
@@ -29,9 +75,13 @@ impl Vm {
         self.metatables[kind as usize] = table;
     }
 
-    pub(crate) fn meta(&self, value: Value, name: &str) -> Value {
+    pub(crate) fn name(&self, name: Name) -> crate::StrRef {
+        self.names[name as usize]
+    }
+
+    pub(crate) fn meta(&self, value: Value, name: Name) -> Value {
         self.metatable(value)
-            .map_or(Value::Nil, |table| self.named_rawget(table, name))
+            .map_or(Value::Nil, |table| self.heap.rawget(table, Value::Str(self.name(name))))
     }
 
     pub(crate) fn named_rawget(&self, table: TableRef, name: &str) -> Value {
@@ -40,7 +90,7 @@ impl Vm {
             .map_or(Value::Nil, |name| self.heap.rawget(table, Value::Str(name)))
     }
 
-    fn binary_meta(&self, lhs: Value, rhs: Value, name: &str) -> Value {
+    fn binary_meta(&self, lhs: Value, rhs: Value, name: Name) -> Value {
         let first = self.meta(lhs, name);
         if first.is_nil() { self.meta(rhs, name) } else { first }
     }
@@ -54,7 +104,7 @@ impl Vm {
                     return Ok(Lookup::Value(value));
                 }
             }
-            match self.meta(current, "__index") {
+            match self.meta(current, Name::Index) {
                 Value::Nil if matches!(current, Value::Table(_)) => return Ok(Lookup::Value(Value::Nil)),
                 Value::Nil => {
                     return Err(Error::runtime(format!(
@@ -72,7 +122,7 @@ impl Vm {
     pub(super) fn find_newindex(&mut self, object: Value, key: Value, value: Value) -> Result<Option<Value>, Error> {
         let mut current = object;
         for _ in 0..MAX_INDEX_RECURSION {
-            let meta = self.meta(current, "__newindex");
+            let meta = self.meta(current, Name::NewIndex);
             if let Value::Table(table) = current {
                 if meta.is_nil() || !self.heap.rawget(table, key).is_nil() {
                     self.heap.rawset(table, key, value)?;
@@ -145,10 +195,10 @@ impl Vm {
             };
             self.set(dest, Value::Number(value));
         } else {
-            let name = ["__add", "__sub", "__mul", "__div", "__mod", "__pow"][(opcode - OP_ADD) as usize];
+            let name = ARITHMETIC[(opcode - OP_ADD) as usize];
             let fun = self.binary_meta(lhs, rhs, name);
             if fun.is_nil() {
-                return Err(Error::runtime(format!("{name} not defined for operands")));
+                return Err(Error::runtime(format!("{} not defined for operands", name.text())));
             }
             self.meta_call(fun, [lhs, rhs, Value::Nil], ReturnTo::One(dest))?;
         }
@@ -179,25 +229,25 @@ impl Vm {
             return Ok(());
         }
 
-        let name = ["__eq", "__lt", "__le"][(opcode - OP_EQ) as usize];
+        let name = COMPARISON[(opcode - OP_EQ) as usize];
         let mut fun = self.comparison_meta(lhs, rhs, name);
         let mut invert = false;
         if fun.is_nil() && opcode == OP_LE {
-            fun = self.comparison_meta(lhs, rhs, "__lt");
+            fun = self.comparison_meta(lhs, rhs, Name::Lt);
             std::mem::swap(&mut lhs, &mut rhs);
             invert = true;
         }
         if !fun.is_nil() {
             self.meta_call(fun, [lhs, rhs, Value::Nil], ReturnTo::Compare { invert, skip_if })?;
         } else if opcode != OP_EQ {
-            return Err(Error::runtime(format!("{name} not defined for operand")));
+            return Err(Error::runtime(format!("{} not defined for operand", name.text())));
         } else if !skip_if {
             self.advance(1);
         }
         Ok(())
     }
 
-    fn comparison_meta(&self, lhs: Value, rhs: Value, name: &str) -> Value {
+    fn comparison_meta(&self, lhs: Value, rhs: Value, name: Name) -> Value {
         let left = self.meta(lhs, name);
         if left == self.meta(rhs, name) { left } else { Value::Nil }
     }
@@ -229,7 +279,7 @@ impl Vm {
             self.set(dest, result);
         } else {
             let left = self.get(next - 1);
-            let fun = self.binary_meta(left, result, "__concat");
+            let fun = self.binary_meta(left, result, Name::Concat);
             if fun.is_nil() {
                 return Err(Error::runtime(format!(
                     "__concat not defined for operands: {} and {}",
