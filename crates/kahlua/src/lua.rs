@@ -63,14 +63,22 @@ impl Lua {
         crate::stdlib::coroutine::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::os::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::table::register(&mut lua).expect("new heap has no memory limit");
+        crate::stdlib::compiler::register(&mut lua).expect("new heap has no memory limit");
         lua.vm.collect();
         lua
     }
 
-    pub fn load(&mut self, _source: &str, _chunk_name: &str) -> Result<Value, Error> {
-        let mut error = Error::runtime("compiler is not yet linked");
-        self.vm.finalize_error(&mut error);
-        Err(error)
+    /// Compile `source` as Kahlua's `LuaCompiler.loadstring(source, chunk_name, globals)` does, into a function whose
+    /// environment is the globals table.
+    pub fn load(&mut self, source: &str, chunk_name: &str) -> Result<Value, Error> {
+        match kahlua_compiler::compile(source, chunk_name) {
+            Ok(proto) => self.load_proto(proto, chunk_name),
+            Err(compile) => {
+                let mut error = Error::runtime(compile.into_message());
+                self.vm.finalize_error(&mut error);
+                Err(error)
+            }
+        }
     }
 
     pub fn load_proto(&mut self, proto: Proto, chunk_name: &str) -> Result<Value, Error> {
