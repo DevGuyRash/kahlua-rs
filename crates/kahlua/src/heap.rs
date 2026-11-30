@@ -263,13 +263,19 @@ impl Heap {
 
     pub fn rawset(&mut self, table: TableRef, key: Value, value: Value) -> Result<(), Error> {
         // One probe serves the charge and the write: charging does not touch the table, so where
-        // the key sits is still where it sits.
-        let place = self.table(table).place(key);
-        let before = self.table(table).allocation_size();
-        let cost = self.table(table).insertion_cost(&place, key, value);
+        // the key sits is still where it sits. One look in the arena serves all three readings of
+        // the table, and one more the write.
+        let (place, before, cost) = {
+            let held = self.table(table);
+            let place = held.place(key);
+            let cost = held.insertion_cost(&place, key, value);
+            (place, held.allocation_size(), cost)
+        };
         self.charge(cost)?;
-        let result = self.tables.get_mut(table.into()).rawset_at(place, key, value);
-        self.bytes -= before + cost - self.table(table).allocation_size();
+        let held = self.tables.get_mut(table.into());
+        let result = held.rawset_at(place, key, value);
+        let after = held.allocation_size();
+        self.bytes -= before + cost - after;
         match result {
             Ok(()) => Ok(()),
             // Kahlua's own tables throw a Java `NullPointerException` for a nil key; this is the

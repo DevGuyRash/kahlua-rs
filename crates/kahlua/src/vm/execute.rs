@@ -585,27 +585,37 @@ impl Vm {
 
     fn store_results(&mut self, dest: usize, wanted: Option<usize>, start: usize, count: usize) -> Result<(), Error> {
         // Every Lua call returns through here, so it reads the coroutine twice and no more: once for
-        // the frame it is returning into and its stack's length, once to write the results.
-        let (base, registers, old_len) = {
+        // the frame it is returning into and its stack's length, once to write the results. Growing
+        // and dropping the stack are written out here rather than left to `stack_resize`, which
+        // would be another two readings for a frame whose numbers are already in hand.
+        let (base, registers, slack, old_len) = {
             let co = self.active();
             let frame = co.frames.last().expect("a call returns into a frame");
-            (frame.base, frame.registers, co.stack.len())
+            (frame.base, frame.registers, frame.slack, co.stack.len())
         };
         let fixed = base + registers;
         let n = wanted.unwrap_or(count);
         let end = dest + n;
         let len = fixed.max(end);
-        // The results may lie above where they are going, so make room before moving them.
-        if len > old_len {
-            self.stack_resize(len)?;
+        if len + slack > self.max_stack {
+            return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
         }
+        self.heap.charge(len.saturating_sub(old_len) * size_of::<Value>())?;
+        self.heap.bytes -= old_len.saturating_sub(len) * size_of::<Value>();
         let copied = count.min(n);
         let co = self.active_mut();
+        // The results may lie above where they are going, so make room before moving them.
+        if len > old_len {
+            co.stack.resize(len, Value::Nil);
+        }
         co.stack.copy_within(start..start + copied, dest);
-        co.stack[dest + copied..len].fill(Value::Nil);
+        // Resizing already nilled everything past the old length.
+        let stale = len.min(old_len);
+        if stale > dest + copied {
+            co.stack[dest + copied..stale].fill(Value::Nil);
+        }
         co.stack.truncate(len);
         co.frames.last_mut().unwrap().top = if wanted.is_some() { fixed } else { end };
-        self.heap.bytes -= old_len.saturating_sub(len) * size_of::<Value>();
         Ok(())
     }
 
@@ -813,6 +823,15 @@ impl Vm {
                     };
                     if opcode == OP_SELF {
                         self.registers()[ra + 1] = object;
+                    }
+                    // By far the commonest read: a table that holds the key, which is the first
+                    // thing `find_index` tries and the whole of what it then does.
+                    if let Value::Table(table) = object {
+                        let value = self.heap.rawget(table, key);
+                        if !value.is_nil() {
+                            self.registers()[ra] = value;
+                            continue;
+                        }
                     }
                     match self.find_index(object, key)? {
                         Lookup::Value(value) => self.registers()[ra] = value,
