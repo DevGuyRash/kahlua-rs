@@ -52,7 +52,7 @@ fn print(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         let value = ctx.call_meta(fun, [ctx.arg(n), Value::Nil, Value::Nil])?;
         line.push_str(&ctx.vm.java_string(value, false));
     }
-    println!("{line}");
+    ctx.vm.output.write_line(&line);
     Ok(Ret::Values(0))
 }
 

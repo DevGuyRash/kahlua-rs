@@ -1,4 +1,4 @@
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{Arc, Mutex, atomic::Ordering};
 
 use kahlua::{Ctx, Error, Lua, Proto, Ret, TableRef, Value, ValueType};
 use kahlua_compiler::{Constant, opcode::*};
@@ -1018,6 +1018,21 @@ fn coroutine_error_stringifies_the_original_value() {
     assert_eq!(as_text(&lua, values[1]), "false");
     // Coroutine.java:251–263 and Prototype.java:145–147.
     assert_eq!(as_text(&lua, values[2]), "at error\nat fixture:3\n");
+}
+
+#[test]
+fn print_goes_to_the_output_sink_with_tabs_between_tostring_results() {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let mut lua = new_lua();
+    let recorded = lines.clone();
+    lua.set_output(Box::new(move |line| recorded.lock().unwrap().push(line.to_owned())));
+    let print = lua.get_global("print");
+    let shown = string(&mut lua, "shown");
+    // BaseLib.java:298–312 joins the tostring results with tabs and prints one line.
+    lua.call(print, &[shown, Value::Number(2.0), Value::Nil]).unwrap();
+    lua.call(print, &[]).unwrap();
+    lua.write_output("from the host");
+    assert_eq!(*lines.lock().unwrap(), ["shown\t2\tnil", "", "from the host"]);
 }
 
 #[test]

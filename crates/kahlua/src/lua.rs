@@ -3,6 +3,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 use crate::{
     Clock, CoRef, Error, FnRef, Heap, NativeFn, Proto, TableRef, Value, ValueType,
     heap::OUT_OF_MEMORY,
+    output::Output,
     vm::{Coroutine, NativeClosure, NativeCode, Vm},
 };
 
@@ -47,6 +48,7 @@ impl Lua {
                 native_depth: 0,
                 bytecode_loader: None,
                 clock: Clock::Real,
+                output: Output::default(),
             },
             next_pin: 0,
         };
@@ -171,6 +173,19 @@ impl Lua {
 
     pub fn interrupt_flag(&self) -> Arc<AtomicBool> {
         self.vm.interrupt.clone()
+    }
+
+    /// Sends `print` and the runtime's own error output to `sink` instead of stdout.
+    ///
+    /// The sink receives one whole line at a time, without the newline. The runtime never parses
+    /// what scripts print.
+    pub fn set_output(&mut self, sink: Box<dyn FnMut(&str) + Send>) {
+        self.vm.output = Output::Sink(sink);
+    }
+
+    /// Writes one line to the state's output, as `print` does.
+    pub fn write_output(&mut self, text: &str) {
+        self.vm.output.write_line(text);
     }
 
     pub fn gc_collect(&mut self) {

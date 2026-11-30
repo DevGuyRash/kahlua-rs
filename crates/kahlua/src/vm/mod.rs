@@ -11,6 +11,7 @@ use std::{
 
 use crate::{
     Clock, Error, FnRef, Heap, TableRef, Value,
+    output::Output,
     value::{CoRef, ProtoRef, UpRef},
 };
 
@@ -179,6 +180,7 @@ pub(crate) struct Vm {
     pub(crate) remaining: u64,
     pub(crate) native_depth: usize,
     pub clock: Clock,
+    pub output: Output,
 }
 
 impl Vm {

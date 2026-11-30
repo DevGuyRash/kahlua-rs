@@ -8,6 +8,7 @@ mod gc;
 mod heap;
 mod lua;
 mod number;
+mod output;
 pub mod stdlib;
 mod string;
 mod table;
