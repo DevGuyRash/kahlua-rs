@@ -58,10 +58,14 @@ pub const MAX_STACK: usize = 3000;
 ///   `-0.0` constant stays its own key.
 /// - `tables.pz.txt` has `rawset nil key` answering the table and `nil key write` succeeding.
 /// - `os.pz.txt` has `date empty` as the empty string and `date trailing percent` as `%`.
+/// - `coroutineerrors.pz.txt` is one line, `REFERENCE ERROR Internal Kahlua error - coroutine changed in
+///   pcall`: the first error to leave a coroutine stopped the run, where the same probe's `*.kahlua2.txt`
+///   records all nine of its cases.
 pub const DIALECT: Dialect = Dialect {
     negation_of_zero_is_positive: true,
     nil_key_ignored: true,
     tolerant_date_format: true,
+    coroutine_error_halts: true,
 };
 
 /// What the install the profile was built from says about itself.

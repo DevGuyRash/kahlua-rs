@@ -111,6 +111,10 @@ impl Lua {
         crate::stdlib::os::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::table::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::compiler::register(&mut lua).expect("new heap has no memory limit");
+        // `KahluaUtil.getClassMetatables(env)` runs during setup, so the table is in the environment from
+        // the start whether or not a class has registered a metatable in it
+        // (`tests/parity/expected/globals.kahlua2.txt`: `_G __classmetatables table`).
+        lua.vm.class_metatables().expect("new heap has no memory limit");
         lua.vm.collect();
         lua
     }

@@ -31,12 +31,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ),
     (
         "globals",
-        "_G\t__classmetatables\t",
-        "core: the game keeps the class metatables in a global table keyed by Java class; this port keys them \
-         by class name and does not publish the table",
-    ),
-    (
-        "globals",
         "__classmetatables\t",
         "core: the same table, listed key by key",
     ),
@@ -55,14 +49,18 @@ const KNOWN: &[(&str, &str, &str)] = &[
     (
         "coroutines",
         "yield across pcall\t",
-        "core: a pcall establishes no yield boundary in this port, which the ignored \
-         `coroutine_illegal_yield` test in crates/kahlua/tests/upstream.rs already records; both real \
-         Kahluas fail there instead, reading a null call frame",
+        "core, and not reproducible for both: a yield that crosses a protected call reads a null call frame \
+         in both real Kahluas, and the message carries the name that frame's own class file gives the \
+         variable, so upstream says `\"<local1>\"` where the game says `\"callFrame\"`. The behaviour differs \
+         too: there the failure escapes the pcall it crossed and the resume answers false, while this port \
+         refuses the yield with Kahlua's own \"Can not yield outside of a coroutine\" and the crossed pcall \
+         catches it",
     ),
     (
         "coroutines",
         "resume self\t",
-        "core: the same null call frame, where this port refuses the resume with a Lua error",
+        "core, and not reproducible for both: the same null call frame, where this port answers false and \
+         \"Can not resume coroutine that is in status: normal\" instead of raising",
     ),
     (
         "tableorder",
@@ -75,14 +73,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "exp one\t",
         "by design: HotSpot computes `Math.exp` with a platform intrinsic and this port uses fdlibm, so that \
          every machine agrees; the two differ in the last bit (docs/architecture.md, Math)",
-    ),
-    (
-        "coroutineerrors",
-        "",
-        "core, and the game's own: an error leaving a coroutine that was resumed inside a pcall stops the \
-         game's Kahlua altogether with \"Internal Kahlua error - coroutine changed in pcall\", and the \
-         reference runner runs every script inside a pcall, so the recording ends at the first of these \
-         cases; this port raises a catchable Lua error and carries on",
     ),
 ];
 

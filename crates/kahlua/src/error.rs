@@ -20,6 +20,11 @@ pub enum ErrorKind {
     StackOverflow,
     /// A worker panicked, and the pool reported the panic as that worker's error.
     Panic,
+    /// The runtime itself stopped the program: no `pcall` catches this, and the run ends with it.
+    ///
+    /// A Kahlua that checks an invariant of its own and finds it broken stops this way, and a lab wants to
+    /// see exactly what would have stopped the game rather than a message a script could swallow.
+    Halted,
 }
 
 /// A failure on its way out of the VM.

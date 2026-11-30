@@ -299,8 +299,10 @@ fn exit_code(results: &[WorkerResult]) -> u8 {
         .iter()
         .filter_map(|result| result.error.as_ref())
         .map(|error| match error.kind {
-            // A stack overflow is a Lua error a script can catch, so it is the script's own failure.
-            ErrorKind::Runtime | ErrorKind::Syntax | ErrorKind::StackOverflow => 1,
+            // A stack overflow is a Lua error a script can catch, so it is the script's own failure, and so
+            // is a halt: the runtime stopped the program over what the script asked it to do, which is not a
+            // limit the host set.
+            ErrorKind::Runtime | ErrorKind::Syntax | ErrorKind::StackOverflow | ErrorKind::Halted => 1,
             ErrorKind::Memory | ErrorKind::InstructionLimit | ErrorKind::Interrupt => 2,
             ErrorKind::Panic => 3,
         })

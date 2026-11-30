@@ -5,6 +5,10 @@ use std::{
 
 use kahlua_compiler::opcode::*;
 
+/// `KahluaUtil.luaAssert(coroutine == currentCoroutine, ..)` in `KahluaThread.pcall`: the wording a Kahlua
+/// stops with when an error has left a coroutine it was protecting a call in.
+const COROUTINE_CHANGED: &str = "Internal Kahlua error - coroutine changed in pcall";
+
 use super::{
     Ctx, Frame, FrameKind, MAX_NATIVE_DEPTH, NativeCode, Ret, ReturnTo, UpValue, Vm,
     meta::{Lookup, Name},
@@ -299,6 +303,25 @@ impl Vm {
                         return Err(error);
                     }
                     if self.active().frames.is_empty() {
+                        // A dialect whose pcall finds its coroutine bookkeeping changed under it stops the
+                        // program here rather than handing the error back to the resumer
+                        // (`Dialect::coroutine_error_halts`). The assertion lives in `pcall`, and every run
+                        // has such a boundary at its root: Kahlua's own runner calls a script through
+                        // `thread.pcall`, which is what `Lua::call` is, so the error has one to pass.
+                        if self.dialect.coroutine_error_halts && error.kind != ErrorKind::Halted {
+                            error = Error::of(ErrorKind::Halted, COROUTINE_CHANGED);
+                        }
+                        if error.kind == ErrorKind::Halted {
+                            // Nothing is handed back: the error leaves the coroutine and keeps going, past
+                            // every protected call, until it leaves the state.
+                            let Some(parent) = self.active().parent else {
+                                return Err(error);
+                            };
+                            self.active_mut().parent = None;
+                            self.stack_truncate(0);
+                            self.current = parent;
+                            continue;
+                        }
                         let value = self.coroutine_error(&error);
                         let trace = self.trace_value(&error);
                         let parent = self.active().parent.expect("active coroutine has a resumer");
@@ -314,7 +337,7 @@ impl Vm {
                         }
                     }
                     let frame = self.frame();
-                    if frame.kind == FrameKind::Protected {
+                    if frame.kind == FrameKind::Protected && error.kind != ErrorKind::Halted {
                         let value = self.error_value(&error);
                         let trace = self.trace_value(&error);
                         Self::render_trace_prefix(&mut error);
@@ -572,6 +595,11 @@ impl Vm {
     /// Records a frame the error is unwinding through: the trace line, and the chunk and line of
     /// the innermost Lua frame, which is the position a host reports.
     fn unwound(&self, error: &mut Error, frame: Frame) {
+        // A halt carries no trace: the assertion that raises it fires in `pcall` once the call has
+        // returned, where the coroutine's own trace has already been cleared.
+        if error.kind == ErrorKind::Halted {
+            return;
+        }
         self.append_trace(&mut error.traceback, frame);
         if error.chunk.is_some() || frame.function.is_native() {
             return;

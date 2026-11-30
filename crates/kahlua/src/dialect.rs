@@ -27,6 +27,13 @@ pub struct Dialect {
     /// Upstream reads two characters to look for `*t` whatever the length, and so fails on a shorter format
     /// with the JVM's own index error.
     pub tolerant_date_format: bool,
+    /// An error leaving a coroutine that was resumed inside a protected call stops the program, with
+    /// "Internal Kahlua error - coroutine changed in pcall", instead of being handed back by the resume.
+    ///
+    /// Upstream hands it back: `coroutine.resume` answers `false` and the message. A Kahlua whose `pcall`
+    /// finds its own coroutine bookkeeping changed under it raises that assertion instead, and nothing
+    /// catches it ([`crate::ErrorKind::Halted`]).
+    pub coroutine_error_halts: bool,
 }
 
 impl Lua {
@@ -56,6 +63,7 @@ mod tests {
                 negation_of_zero_is_positive: false,
                 nil_key_ignored: false,
                 tolerant_date_format: false,
+                coroutine_error_halts: false,
             }
         );
         assert_eq!(Lua::new_bare().dialect(), Dialect::default());
