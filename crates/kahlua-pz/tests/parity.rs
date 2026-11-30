@@ -48,11 +48,11 @@ fn run_probe(mut lua: Lua, probe: &str) -> Vec<String> {
     let source = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let lines = Arc::new(Mutex::new(Vec::new()));
     let collected = lines.clone();
-    lua.set_output(Box::new(move |line| {
-        collected
-            .lock()
-            .expect("the sink is not poisoned")
-            .push(line.to_owned())
+    // One print may hold newlines (`%q`, `os.date("%n")`), and the reference's output was read line by
+    // line, so a record that spans lines is recorded as those lines.
+    lua.set_output(Box::new(move |text| {
+        let mut lines = collected.lock().expect("the sink is not poisoned");
+        lines.extend(text.split('\n').map(str::to_owned));
     }));
     runner_globals(&mut lua).expect("the runner's globals");
     let name = format!("{probe}.lua");
@@ -75,6 +75,46 @@ fn run_probe(mut lua: Lua, probe: &str) -> Vec<String> {
         .expect("the sink is not poisoned")
 }
 
+/// The pairs that make up a diff of the two line lists: the longest common subsequence is matched, and what
+/// is left over is reported. Alignment matters because a single line one side is missing would otherwise
+/// shift every line after it and report the whole probe as different.
+fn aligned(found: &[String], expected: &[String]) -> Vec<(Option<usize>, Option<usize>)> {
+    let (n, m) = (found.len(), expected.len());
+    let mut common = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            common[i][j] = if found[i] == expected[j] {
+                common[i + 1][j + 1] + 1
+            } else {
+                common[i + 1][j].max(common[i][j + 1])
+            };
+        }
+    }
+    let mut pairs = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if found[i] == expected[j] {
+            i += 1;
+            j += 1;
+        } else if common[i + 1][j] >= common[i][j + 1] {
+            pairs.push((Some(i), None));
+            i += 1;
+        } else {
+            pairs.push((None, Some(j)));
+            j += 1;
+        }
+    }
+    while i < n {
+        pairs.push((Some(i), None));
+        i += 1;
+    }
+    while j < m {
+        pairs.push((None, Some(j)));
+        j += 1;
+    }
+    pairs
+}
+
 /// Every difference between what a probe printed and what the game's Kahlua printed.
 fn differences(probe: &str, found: &[String], expected: &[String]) -> Vec<String> {
     let excuse = |line: &str| {
@@ -84,20 +124,37 @@ fn differences(probe: &str, found: &[String], expected: &[String]) -> Vec<String
             .map(|(_, _, reason)| *reason)
     };
     let mut differences = Vec::new();
-    for i in 0..found.len().max(expected.len()) {
-        let (left, right) = (found.get(i), expected.get(i));
-        if left == right {
-            continue;
-        }
-        let reference = right.map(String::as_str).unwrap_or("<nothing>");
-        if let Some(reason) = excuse(reference) {
-            println!("    line {}: known difference ({reason})", i + 1);
+    let mut pairs = aligned(found, expected).into_iter().peekable();
+    while let Some(pair) = pairs.next() {
+        // A replaced line is a missing one and an extra one side by side; report it as one difference.
+        let (mine, theirs) = match pair {
+            (Some(i), None) => match pairs.peek() {
+                Some(&(None, Some(j))) => {
+                    pairs.next();
+                    (Some(i), Some(j))
+                }
+                _ => (Some(i), None),
+            },
+            (None, Some(j)) => match pairs.peek() {
+                Some(&(Some(i), None)) => {
+                    pairs.next();
+                    (Some(i), Some(j))
+                }
+                _ => (None, Some(j)),
+            },
+            (Some(i), Some(j)) => (Some(i), Some(j)),
+            (None, None) => continue,
+        };
+        let reference = theirs.map_or("<nothing>", |j| expected[j].as_str());
+        let mine_line = mine.map_or("<nothing>", |i| found[i].as_str());
+        // Either side names the record, and one side may be missing it altogether.
+        if let Some(reason) = excuse(reference).or_else(|| excuse(mine_line)) {
+            println!("    reference line {}: known difference ({reason})", theirs.map_or(0, |j| j + 1));
             continue;
         }
         differences.push(format!(
-            "line {}:\n      reference: {reference}\n      kahlua-rs: {}",
-            i + 1,
-            left.map(String::as_str).unwrap_or("<nothing>")
+            "reference line {}:\n      reference: {reference}\n      kahlua-rs: {mine_line}",
+            theirs.map_or(0, |j| j + 1),
         ));
     }
     differences

@@ -1,0 +1,9 @@
+error resume	false	inside the coroutine	at error
+status after error	true	dead
+resume after error	false	Can not resume coroutine that is in status: dead
+error value	false	string
+wrap	true	number	11
+wrap again	true	number	21
+wrap last	true	string	wrap done
+wrap dead	false	string	Can not resume coroutine that is in status: dead
+wrap error	false	string	from a wrapped coroutine

@@ -1,0 +1,33 @@
+recursion depth	995
+recursion 10	10
+recursion 100	true	100
+recursion 200	true	200
+recursion 1000	false	Stack overflow java.lang.RuntimeException
+stack values	2976
+spread 10	10
+spread 500	true	500
+spread 2000	true	2000
+tail 100000	true	bottom
+index chain depth	99
+index chain 1	true	bottom
+index chain 10	true	bottom
+index chain 98	true	bottom
+index chain 99	true	bottom
+index chain 100	false	loop in gettable java.lang.RuntimeException
+index chain 101	false	loop in gettable java.lang.RuntimeException
+index chain 200	false	loop in gettable java.lang.RuntimeException
+newindex chain depth	99
+newindex chain 1	true	written
+newindex chain 99	true	written
+newindex chain 100	false	loop in settable java.lang.RuntimeException
+newindex chain 101	false	loop in settable java.lang.RuntimeException
+pcall nest 1	bottom
+pcall nest 5	bottom
+pcall nest 20	bottom
+pcall nest 40	bottom
+syntax levels	198
+syntax level 1	true	1
+syntax level 50	true	1
+syntax level 100	true	1
+syntax level 200	false	nested:1: chunk has too many syntax levels
+syntax level 300	false	nested:1: chunk has too many syntax levels

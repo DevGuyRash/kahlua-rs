@@ -1,0 +1,58 @@
+getfenv 1 is _G	true
+getfenv 0	true	true
+getfenv a function	true
+getfenv a native	true	true
+getfenv no argument	true	true
+getfenv deep level	false	Level too high
+before setfenv	nil
+after setfenv	from the new table
+globals untouched	nil
+setfenv returns the function	true
+setfenv a native	false	string	expected a lua function or a number
+setfenv not a table	false	string	class java.lang.Double cannot be cast to class se.krka.kahlua.vm.KahluaTable (java.lang.Double is in module java.base of loader 'bootstrap'; se.krka.kahlua.vm.KahluaTable is in unnamed module of loader 'app')
+setfenv a level	level environment
+setfenv level 2	true	two levels up
+loadstring default env	nil
+loadstring new env	a loaded chunk sees it
+loadstring returns values	1	2	3
+loadstring with arguments	true	7
+loadstring empty	function	0
+loadstring name in error	false	positioned
+select count	0	1	3	1
+select one	a	b	c
+select two	b	c
+select last	c
+select past the end
+select zero	true	nil	nil
+select negative	true	nil	nil
+select no arguments	false	string	Not enough arguments
+select a table	false	string	Cannot invoke "java.lang.Double.doubleValue()" because "<parameter1>" is null
+unpack	1	2	3
+unpack empty
+unpack from	2	3
+unpack range	2	3
+unpack reversed range
+unpack past the end	2	3	nil	nil
+unpack holes	1
+unpack count	3	3
+unpack nil	false	string	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "<local3>" is null
+tostring	nil	true	false	12	1.5	already
+tostring a table has a type	string	string
+tonumber	12	12	12
+tonumber of other types	nil	nil	nil	nil
+type	nil	boolean	number	string	table	function	coroutine
+rawequal	true	true	false	true	false
+rawget and rawset	raw value	nil	from the handler
+collectgarbage	true	
+collectgarbage count	true	1719.0390625	14664.9609375	16384
+pcall returns everything	true	1	nil	3
+pcall count	false	tried to call a non-function
+pcall of pcall	true	true	deep
+varargs	3	1	nil	3
+varargs table	2	a	b
+named and varargs	1	2
+upvalues	1	2	2
+closures are separate	1	2	1
+_G writes	written through _G
+_G reads	true	true
+global removal	nil

@@ -1,0 +1,82 @@
+len	12	0	1	12
+len escapes	4	2	1	4
+units escapes	[0 97 98 99]	[65 66]	[233]	[9 10 92 34]
+units high	[65533]	[65533 65533]
+sub	Hello	World	World	Hel		Hello	rld
+sub edges	[]	[]	[Hello, World]	[b]
+sub nil	false	java.lang.RuntimeException missing argument #1 to 'sub' in sub java.lang.RuntimeException
+sub no index	false	java.lang.RuntimeException missing argument #2 to 'sub' in sub java.lang.RuntimeException
+sub float index	true	abc
+sub string index	true	bcd
+upper lower	HELLO, WORLD	hello, world	AZ09_	az09_
+rep	ababab	[]	[]	aaaaa
+rep no count	false	Cannot invoke "java.lang.Double.doubleValue()" because "o" is null java.lang.NullPointerException
+rep float count	true	xxx
+reverse	dlroW ,olleH	[]	ba
+byte	65	66	67	65	66	67
+byte edges	nil	nil	66	65
+char	ABC	[]	[0]	[255]
+char float	true	A
+char negative	true	\65535
+char big	true	\0
+char string	true	A
+find plain	8	5	nil
+find init	9	nil	3	13	12
+find plain flag	2	1	2	2
+find captures	1	9	key	value
+gsub	hell0 w0rld	2
+gsub count	hell0 world	1
+gsub empty	-a-b-c-	4
+gsub refs	hell[o] w[o]rld	2
+gsub percent	100%	1
+gsub table	Ab	2
+gsub function	AB	2
+gsub function nil	ab	2
+gsub function false	nullnull	2
+match	key	value
+match none	nil
+match init	b
+match position	2	3
+gmatch	one,two,three	3
+gmatch captures	a:1,b:2
+metatable	true	true	true
+method calls	3	%d%d	ABC
+concat	ab	a1	12	
+compare	true	true	true	true	true	true	true
+compare digits	true	true	true
+trim	true	padded
+trim tabs	true	x
+split	true	table#3{a|b|c}
+split empty	true	table#1{}
+split missing	true	table#1{abc}
+split trailing	true	table#2{a|b}
+split leading	true	table#2{|a}
+split repeated	true	table#3{a||b}
+split two chars	true	table#3{a|b|c}
+split whole	true	table#0{}
+split empty separator	true	table#3{a|b|c}
+split no separator	false	java.lang.RuntimeException missing argument #2 to 'split' in split java.lang.RuntimeException
+split pattern chars	true	table#0{}
+contains	true	true
+contains missing	true	false
+contains empty	true	true
+contains itself	true	true
+contains pattern	true	false
+contains one argument	false	java.lang.RuntimeException not enough arguments in contains java.lang.RuntimeException
+trim nothing	true	already
+trim all	true	
+trim inner	true	a b
+trim a number	true	5
+gfind	absent	nil
+gsplit	absent	nil
+indexOf	absent	nil
+startsWith	absent	nil
+endsWith	absent	nil
+lastIndexOf	absent	nil
+replace	absent	nil
+isEmpty	absent	nil
+concat extra	absent	nil
+sort two	false	java.lang.RuntimeException bad argument #1 to 'sort' (string expected, got nil) in sort java.lang.RuntimeException
+sort strings	false	java.lang.RuntimeException bad argument #1 to 'sort' (string expected, got nil) in sort java.lang.RuntimeException
+sort a string	false	java.lang.RuntimeException missing argument #2 to 'sort' in sort java.lang.RuntimeException
+sort empty	false	java.lang.RuntimeException bad argument #1 to 'sort' (string expected, got nil) in sort java.lang.RuntimeException

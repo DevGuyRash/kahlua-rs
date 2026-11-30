@@ -8,8 +8,11 @@
 local function shape(value)
 	local kind = type(value)
 	if kind == "string" then
-		-- Kahlua writes a table's own identity into some of its messages; an address is never recorded.
-		return (string.gsub(value, "0x%x+", "0xID"))
+		-- Only the first line: a resume hands back the stack trace with the message, and a trace says
+		-- nothing a reader of this file wants. An address inside a message is written as 0xID.
+		local stop = string.find(value, "\n", 1, true)
+		local first = stop and string.sub(value, 1, stop - 1) or value
+		return (string.gsub(first, "0x%x+", "0xID"))
 	end
 	if kind == "number" or kind == "boolean" or kind == "nil" then
 		return tostring(value)
@@ -40,6 +43,20 @@ local function status(label, co)
 	outcome(label, coroutine.status, co)
 end
 
+-- A resume of a coroutine that is suspended, called straight rather than through pcall: the game's Kahlua
+-- stops the whole program with "Internal Kahlua error - coroutine changed in pcall" when an error leaves a
+-- coroutine that was resumed inside a pcall, so a probe that means to record the error cannot wrap it.
+local function direct(label, co, ...)
+	local function record(...)
+		local parts = {}
+		for i = 1, select("#", ...) do
+			parts[#parts + 1] = shape((select(i, ...)))
+		end
+		print(label, table.concat(parts, "\t"))
+	end
+	record(coroutine.resume(co, ...))
+end
+
 local function caught(label, f, ...)
 	local ok, value = pcall(f, ...)
 	print(label, ok, type(value), shape(value))
@@ -55,10 +72,10 @@ local co = coroutine.create(function(a, b)
 end)
 print("type", type(co))
 status("status fresh", co)
-resume("resume 1", co, 1, 2)
+direct("resume 1", co, 1, 2)
 status("status suspended", co)
-resume("resume 2", co, "sent")
-resume("resume 3", co, "again")
+direct("resume 2", co, "sent")
+direct("resume 3", co, "again")
 status("status dead", co)
 resume("resume dead", co)
 
@@ -67,10 +84,10 @@ local inside = coroutine.create(function()
 	print("running inside", select("#", coroutine.running()), type((coroutine.running())))
 	outcome("status of self", coroutine.status, (coroutine.running()))
 end)
-resume("resume running", inside)
+direct("resume running", inside)
 
 local nothing = coroutine.create(function() end)
-resume("empty coroutine", nothing)
+direct("empty coroutine", nothing)
 status("empty coroutine status", nothing)
 
 local values = coroutine.create(function()
@@ -79,37 +96,10 @@ local values = coroutine.create(function()
 	coroutine.yield(1, nil, 3)
 	return
 end)
-resume("yield nothing", values)
-resume("yield nil", values)
-resume("yield three", values)
-resume("return nothing", values)
-
-local failing = coroutine.create(function()
-	error("inside the coroutine")
-end)
-resume("error resume", failing)
-status("status after error", failing)
-resume("resume after error", failing)
-
-local raising = coroutine.create(function()
-	error({ code = 7 })
-end)
-local ok, alive, value = pcall(coroutine.resume, raising)
-print("error value", ok, alive, type(value))
-
-local wrapped = coroutine.wrap(function(start)
-	local next_value = coroutine.yield(start + 1)
-	coroutine.yield(next_value + 1)
-	return "wrap done"
-end)
-caught("wrap", wrapped, 10)
-caught("wrap again", wrapped, 20)
-caught("wrap last", wrapped)
-caught("wrap dead", wrapped)
-local wrap_failing = coroutine.wrap(function()
-	error("from a wrapped coroutine")
-end)
-caught("wrap error", wrap_failing)
+direct("yield nothing", values)
+direct("yield nil", values)
+direct("yield three", values)
+direct("return nothing", values)
 
 caught("yield in main", coroutine.yield, 1)
 local in_pcall = coroutine.create(function()
@@ -118,7 +108,7 @@ local in_pcall = coroutine.create(function()
 		return "after the yield"
 	end)
 end)
-resume("yield across pcall", in_pcall)
+direct("yield across pcall", in_pcall)
 status("status after that", in_pcall)
 
 local nested_outer
@@ -127,13 +117,13 @@ local nested_inner = coroutine.create(function()
 	return "inner done"
 end)
 nested_outer = coroutine.create(function()
-	resume("inner resume", nested_inner)
+	direct("inner resume", nested_inner)
 	status("inner status", nested_inner)
 	coroutine.yield("from the outer one")
-	resume("inner resume again", nested_inner)
+	direct("inner resume again", nested_inner)
 	return "outer done"
 end)
-resume("outer resume", nested_outer)
+direct("outer resume", nested_outer)
 status("status of inner from main", nested_inner)
 resume("outer resume again", nested_outer)
 
@@ -147,7 +137,7 @@ local resumer = coroutine.create(function()
 	coroutine.yield("waiting")
 	return "done"
 end)
-resume("resume twice", resumer)
+direct("resume twice", resumer)
 local from_inside = coroutine.create(function()
 	return pcall(coroutine.resume, resumer)
 end)
@@ -167,8 +157,8 @@ local counted = coroutine.create(function()
 end)
 local seen = {}
 for _ = 1, 6 do
-	local caught_ok, alive_again, value_again = pcall(coroutine.resume, counted)
-	seen[#seen + 1] = tostring(caught_ok) .. ":" .. tostring(alive_again) .. ":" .. tostring(value_again)
+	local alive_again, value_again = coroutine.resume(counted)
+	seen[#seen + 1] = tostring(alive_again) .. ":" .. tostring(value_again)
 	if coroutine.status(counted) == "dead" then
 		break
 	end

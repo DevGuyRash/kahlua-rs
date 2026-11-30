@@ -12,7 +12,14 @@ end
 local function describe(value)
 	local kind = type(value)
 	if kind == "string" then
-		return (string.gsub(value, "0x%x+", "0xID"))
+		-- Every unit outside printable ASCII is written as its number, so the recorded line is ASCII
+		-- whatever the string holds, and an address inside a message is written as 0xID.
+		local parts = {}
+		for i = 1, #value do
+			local unit = string.byte(value, i)
+			parts[#parts + 1] = (unit >= 32 and unit < 127) and string.sub(value, i, i) or ("\\" .. unit)
+		end
+		return (string.gsub(table.concat(parts), "0x%x+", "0xID"))
 	end
 	if kind == "table" then
 		local parts = {}
@@ -121,8 +128,24 @@ call("trim tabs", string.trim, "\t x \n")
 call("split", string.split, "a,b,c", ",")
 call("split empty", string.split, "", ",")
 call("split missing", string.split, "abc", ",")
+call("split trailing", string.split, "a,b,", ",")
+call("split leading", string.split, ",a", ",")
+call("split repeated", string.split, "a,,b", ",")
+call("split two chars", string.split, "a::b::c", "::")
+call("split whole", string.split, "aaa", "a")
+call("split empty separator", string.split, "abc", "")
+call("split no separator", string.split, "abc")
+call("split pattern chars", string.split, "a.b", ".")
 call("contains", string.contains, "hello", "ell")
 call("contains missing", string.contains, "hello", "xyz")
+call("contains empty", string.contains, "hello", "")
+call("contains itself", string.contains, "hello", "hello")
+call("contains pattern", string.contains, "a.b", "%.")
+call("contains one argument", string.contains, "hello")
+call("trim nothing", string.trim, "already")
+call("trim all", string.trim, "   ")
+call("trim inner", string.trim, " a b ")
+call("trim a number", string.trim, 5)
 call("gfind", string.gfind, "a b", "%a")
 call("gsplit", string.gsplit, "a,b", ",")
 call("indexOf", string.indexOf, "hello", "l")
@@ -132,3 +155,7 @@ call("lastIndexOf", string.lastIndexOf, "hello", "l")
 call("replace", string.replace, "hello", "l", "L")
 call("isEmpty", string.isEmpty, "")
 call("concat extra", string.concat, "a", "b")
+call("sort two", string.sort, { "b", "a" })
+call("sort strings", string.sort, { "pear", "apple", "fig" })
+call("sort a string", string.sort, "ab")
+call("sort empty", string.sort, {})

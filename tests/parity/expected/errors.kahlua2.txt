@@ -1,0 +1,104 @@
+index nil local	false	string	attempted index of non-table: null
+index nil global	false	string	attempted index of non-table: null
+index number	false	string	attempted index of non-table: 5.0
+index boolean	false	string	attempted index of non-table: true
+index string key	false	string	attempted index of non-table: null
+write to nil	false	string	attempted index of non-table
+write to number	false	string	attempted index of non-table
+call nil	false	string	Tried to call nil
+call nil global	false	string	Tried to call nil
+call number	false	string	Object 5.0 did not have __call metatable set
+call string	false	string	Object text did not have __call metatable set
+call table	false	string	Object table 0xID did not have __call metatable set
+method on nil	false	string	attempted index of non-table: null
+method missing	false	string	Tried to call nil
+add table	false	string	__add not defined for operands
+add nil	false	string	__add not defined for operands
+add boolean	false	string	__add not defined for operands
+add bad string	false	string	__add not defined for operands
+subtract table	false	string	__sub not defined for operands
+multiply nil	false	string	__mul not defined for operands
+divide table	false	string	__div not defined for operands
+modulo table	false	string	__mod not defined for operands
+power table	false	string	__pow not defined for operands
+negate table	false	string	tried to call nil
+negate string	false	string	tried to call nil
+concat table	false	string	__concat not defined for operands: table 0xID and 
+concat nil	false	string	__concat not defined for operands: null and 
+concat boolean	false	string	__concat not defined for operands: true and 
+length number	false	string	__len not defined for operand
+length nil	false	string	__len not defined for operand
+length boolean	false	string	__len not defined for operand
+compare number string	false	string	__lt not defined for operand
+compare string number	false	string	__lt not defined for operand
+compare tables	false	string	__lt not defined for operand
+compare booleans	false	string	__lt not defined for operand
+compare nil	false	string	__lt not defined for operand
+compare le mixed	false	string	__le not defined for operand
+for limit string	false	string	class java.lang.String cannot be cast to class java.lang.Double (java.lang.String and java.lang.Double are in module java.base of loader 'bootstrap')
+for step zero	true	nil	nil
+for initial nil	false	string	Cannot invoke "java.lang.Double.doubleValue()" because "<parameter1>" is null
+error string	false	string	boom
+error level 0	false	string	boom
+error level 2	false	string	from the caller
+error level 3	false	string	from higher up
+error nested level	false	string	inner
+error no arguments	true	nil	nil
+error nil	false	nil	nil
+error number	false	number	42
+error boolean	false	boolean	true
+error table	false	table	<table>
+error function	false	function	<function>
+error in metamethod	false	string	from __index
+error in comparator	false	string	from the comparator
+pcall result count	4
+pcall result types	false	string	string	userdata
+pcall result count on success	3
+error keeps the value	false	true	table
+error with no position	false	plain
+pcall returns everything	true	1	2	3
+pcall of a non function	false	tried to call a non-function
+pcall of nil	false	tried to call nil
+pcall of a table	false	tried to call a non-function
+pcall with arguments	true	7
+pcall nested	true	false	twice	at error
+	<userdata>
+pcall no arguments	true	false	tried to call nil		<userdata>
+assert false	false	string	assertion failed
+assert nil	false	string	assertion failed
+assert message	false	string	a message of my own
+assert table message	false	table	<table>
+assert passes	1	2	3
+assert returns	value
+string.sub nil	false	string	missing argument #1to 'sub'
+string.sub no arguments	false	string	missing argument #1to 'sub'
+string.upper number	true	string	5
+string.format bad	false	string	bad argument #2 to 'format' (double expected, got nil)
+string.find nil pattern	false	string	missing argument #2to 'find'
+string.rep no count	false	string	Cannot invoke "java.lang.Double.doubleValue()" because "<parameter1>" is null
+table.concat nil	false	string	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "<local2>" is null
+table.insert nil	false	string	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "<local2>" is null
+math.floor string	false	string	bad argument #1 to 'floor' (double expected, got nil)
+math.floor nil	false	string	Not enough arguments
+math.max no arguments	true	nil	nil
+tonumber bad base	false	string	base out of range
+tonumber no arguments	false	string	Not enough arguments
+tostring no arguments	false	string	Not enough arguments
+type no arguments	false	string	Not enough arguments
+setmetatable number	false	string	Could not set metatable for object
+setmetatable bad metatable	false	string	class java.lang.Double cannot be cast to class se.krka.kahlua.vm.KahluaTable (java.lang.Double is in module java.base of loader 'bootstrap'; se.krka.kahlua.vm.KahluaTable is in unnamed module of loader 'app')
+getmetatable no arguments	false	string	Not enough arguments
+unpack nil	false	string	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "<local3>" is null
+unpack number	false	string	class java.lang.Double cannot be cast to class se.krka.kahlua.vm.KahluaTable (java.lang.Double is in module java.base of loader 'bootstrap'; se.krka.kahlua.vm.KahluaTable is in unnamed module of loader 'app')
+select zero	true	nil	nil
+select negative	true	nil	nil
+select string	false	string	Cannot invoke "java.lang.Double.doubleValue()" because "<parameter1>" is null
+rawequal no arguments	false	string	Not enough arguments
+setfenv number	false	string	class java.lang.Double cannot be cast to class se.krka.kahlua.vm.KahluaTable (java.lang.Double is in module java.base of loader 'bootstrap'; se.krka.kahlua.vm.KahluaTable is in unnamed module of loader 'app')
+coroutine.resume number	false	string	argument must be a coroutine
+coroutine.status number	false	string	argument must be a coroutine
+loadstring number	true	nil	nil
+loadstring syntax error	nil	[string "return +"]:1: unexpected symbol near `+`
+loadstring unfinished	nil	[string "if true then"]:1: 'end' expected near `<eof>`
+loadstring runtime error	false	from a loaded chunk
+loadstring named	false	named chunk

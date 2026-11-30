@@ -1,0 +1,61 @@
+len	0	3	1	0	1	1	0
+len holes	2
+len sparse	0
+len after hole	10
+len after fill	10
+len after truncate	2
+insert	#4[c,d,a,b]
+remove last	b	#3[c,d,a]
+remove first	c	#2[d,a]
+remove middle	d	#1[a]
+remove empty	true	nil
+remove out of range	true	nil
+remove zero	true	nil
+insert out of range	true	
+insert no value	false	Not enough arguments
+insert nil table	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "<local2>" is null
+concat	123	1-2-3	[]
+concat range	2-3	[]
+concat strings	a, b
+concat numbers	1.5 1.0E15 0.3333333333333333
+concat tables	true	null
+concat booleans	true	null
+concat nil hole	true	1,null,3
+concat nil	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "<local2>" is null
+rawget rawset	v	nil	nil
+rawset nil key	false	nil
+rawget nil key	true	nil
+rawset nan key	true	<table>
+zero keys	zero	zero	minus zero	minus zero
+nan key stored	true	nan	nan
+nil key read	nil
+nil key write	false	nil
+integral key	one	nil	nil
+string number keys	text	number
+boolean keys	yes	no
+table key	held	nil
+constructor mixed	3	1	2	3	ex	ten
+constructor trailing	3
+constructor nested	2	1	2
+isempty	function
+isempty empty	true	true
+isempty full	true	false
+wipe	function
+wipe	true	0
+maxn	nil
+maxn	false	tried to call nil
+next	nil	nil
+newarray	function
+ipairs	function	nil
+pairs	function	function
+ipairs walk	1a,2b,3c
+ipairs hole	1a	1
+ipairs empty	0
+ipairs nil	true	<function>	nil	0
+pairs nil	false	Expected a table
+pairs number	false	Expected a table
+ipairs through __index	[1a,2b,3c]	3
+pairs through __index	0
+len through __index	0
+concat through __index	true	null-null
+insert through metatable	true	nil	pushed

@@ -1,0 +1,40 @@
+newrandom	function
+type	userdata
+methods	function	function
+double 1	0.16218792816569982
+double 2	0.0725870180668402
+double 3	0.9912296447930036
+double 4	0.8013113895038367
+double 5	0.7651749815550146
+double 6	0.4936011334528304
+upper 100 1	17
+upper 100 2	91
+upper 100 3	38
+upper 100 4	94
+upper 100 5	72
+upper 100 6	68
+range 5 10 1	7
+range 5 10 2	7
+range 5 10 3	6
+range 5 10 4	10
+range 5 10 5	10
+range 5 10 6	6
+seed zero	0.730967787376657	30
+seed minus one	0.029102503276724145	694
+seed two to the 31	0.3716164882208359	414
+seed a fraction	0.4138421679344365	610
+seed a string	0.526712823194822	66
+seed a boolean	0.6439843037981426	634
+seed no argument	true	0.730967787376657
+range one	1
+range fractions	2
+range negative	-3
+range strings	true	5
+range reversed	false	bound must be positive java.lang.IllegalArgumentException
+upper zero	false	bound must be positive java.lang.IllegalArgumentException
+random not a generator	false	java.lang.RuntimeException First argument to random must be an object of type random. in se.krka.kahlua.stdlib.RandomLib@47447ccf java.lang.RuntimeException
+random no self	false	java.lang.RuntimeException missing argument #1 to 'random' in se.krka.kahlua.stdlib.RandomLib@47447ccf java.lang.RuntimeException
+seed not a generator	false	java.lang.RuntimeException First argument to seed must be an object of type random. in se.krka.kahlua.stdlib.RandomLib@3e84111a java.lang.RuntimeException
+same seed	true	true
+math.random	nil	nil
+ZombRand	nil	nil

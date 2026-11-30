@@ -136,7 +136,12 @@ print("rawget and rawset", (function()
 end)())
 
 outcome("collectgarbage", collectgarbage)
-outcome("collectgarbage count", collectgarbage, "count")
+-- `collectgarbage("count")` answers with the JVM's own heap figures, which are the machine's; only the
+-- shape of the answer is recorded.
+print("collectgarbage count", (function()
+	local ok, used, free, total = pcall(collectgarbage, "count")
+	return ok, type(used), type(free), type(total)
+end)())
 outcome("pcall returns everything", function()
 	return 1, nil, 3
 end)

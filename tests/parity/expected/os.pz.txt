@@ -1,0 +1,39 @@
+date iso	true	[2023-11-14 22:13:20]
+date iso leap	true	[2024-02-29 12:34:56]
+date local	true	[2023-11-14 22:13:20]
+date epoch	true	[1970-01-01 00:00:00]
+date before epoch	true	[1969-12-31 00:00:00]
+date fraction	true	[2023-11-14 22:13:20]
+date flags	true	[Tue|Tuesday|Nov|November|14|22|10|317|11|13|PM|20|2|23|2023|null]
+date more flags	true	[20|11/14/23|14|Nov|10:13:20 PM|22:13|44|45|44|null|null]
+date n	true	[2023
+end]
+date literal	true	[year 2023 and nothing else]
+date empty	true	[]
+date empty format	false	[java.lang.StringIndexOutOfBoundsException Index 0 out of bounds for length 0 in se.krka.kahlua.stdlib.OsLib@3f4cd155 java.lang.RuntimeException]
+date unknown flag	true	[null]
+date trailing percent	true	[%]
+date bang only in the middle	true	[2023!11]
+table form	day=14 hour=22 milli=0 min=13 month=11 sec=20 wday=3 yday=317 year=2023
+table form local	day=14 hour=22 milli=0 min=13 month=11 sec=20 wday=3 yday=317 year=2023
+table form leap	day=29 hour=12 milli=0 min=34 month=2 sec=56 wday=5 yday=59 year=2024
+table form epoch	day=1 hour=0 milli=0 min=0 month=1 sec=0 wday=5 yday=0 year=1970
+date default format	false	[java.lang.RuntimeException missing argument #1 to 'date' in se.krka.kahlua.stdlib.OsLib@3f4cd155 java.lang.RuntimeException]
+date c	true	[Tue Nov 14 22:13:20 UTC 2023]
+time from a table	1700000000
+time round trip	2023-11-14 22:13:20
+time leap table	1709210096
+time partial table	946684800
+time overflow table	981079321
+time no argument type	true	number
+time not a table	false	java.lang.ClassCastException class java.lang.Double cannot be cast to class se.krka.kahlua.vm.KahluaTable (java.lang.Double is in module java.base of loader 'bootstrap'; se.krka.kahlua.vm.KahluaTable is in unnamed module of loader 'app') in se.krka.kahlua.stdlib.OsLib@72ee5d84 java.lang.RuntimeException
+time empty table	false	java.lang.NullPointerException Cannot invoke "java.lang.Double.doubleValue()" because "o" is null in se.krka.kahlua.stdlib.OsLib@72ee5d84 java.lang.RuntimeException
+difftime	60	-60	0
+difftime one argument	false	java.lang.RuntimeException missing argument #2 to 'difftime' in se.krka.kahlua.stdlib.OsLib@68c7ef83 java.lang.RuntimeException
+difftime fractions	1.25
+clock	nil
+clock type	false	Object tried to call nil in clock type java.lang.RuntimeException
+getenv	nil
+other names	nil	nil	nil	nil	nil
+getTimestampMs	nil
+getTimestampMs type	false	Object tried to call nil in getTimestampMs type java.lang.RuntimeException

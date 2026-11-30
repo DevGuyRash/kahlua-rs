@@ -1,0 +1,101 @@
+constants	3.141592653589793	inf	-inf
+constant types	number	number
+abs	true	3.5
+abs positive	true	3.5
+abs zero	true	0
+abs minus zero	true	0
+abs infinite	true	inf
+abs nan	true	nan
+abs string	true	3.5
+abs no argument	false	java.lang.RuntimeException Not enough arguments in math.abs java.lang.RuntimeException
+ceil	true	2
+ceil negative	true	-1
+ceil integral	true	3
+ceil half	true	1
+ceil infinite	true	inf
+ceil nan	true	nan
+ceil big	true	1.0E18
+floor	true	1
+floor negative	true	-2
+floor half	true	-1
+floor integral	true	-3
+floor infinite	true	-inf
+floor nan	true	nan
+floor big	true	1.0E18
+sqrt two	true	1.4142135623730951
+sqrt four	true	2
+sqrt zero	true	0
+sqrt negative	true	nan
+sqrt tenth	true	0.31622776601683794
+sqrt infinite	true	inf
+sin zero	true	0
+sin one	true	0.8414709848078965
+sin pi	true	1.2246467991473532E-16
+sin big	true	-0.34999350217129294
+cos zero	true	1
+cos one	true	0.5403023058681398
+cos pi	true	-1
+tan one	true	1.5574077246549023
+tan half pi	true	1.633123935319537E16
+asin half	true	0.5235987755982989
+asin one	true	1.5707963267948966
+asin out of range	true	nan
+acos half	true	1.0471975511965979
+acos zero	true	1.5707963267948966
+atan one	true	0.7853981633974483
+atan infinite	true	1.5707963267948966
+atan2	true	0.4636476090008061
+atan2 zero	true	0
+atan2 negative	true	-2.356194490192345
+sinh one	true	1.1752011936438014
+cosh one	true	1.543080634815244
+tanh one	true	0.7615941559557649
+exp one	true	2.718281828459045
+exp zero	true	1
+exp two	true	7.38905609893065
+exp overflow	true	inf
+exp underflow	true	4.9E-324
+log e	true	1
+log ten	true	2.302585092994046
+log one	true	0
+log zero	true	-inf
+log negative	true	nan
+log10 thousand	true	3
+log10 two	true	0.3010299956639812
+log10 zero	true	-inf
+pow	true	1024
+pow root	true	1.4142135623730951
+pow negative base	true	nan
+pow zero	true	1
+fmod	true	1
+fmod negative	true	-1
+fmod negative divisor	true	1
+fmod zero	true	nan
+fmod fraction	true	1.5
+mod	absent	nil
+modf	true	3	0.7000000000000002
+modf negative	true	-3	-0.7000000000000002
+modf integral	true	5	0
+modf infinite	true	inf	0
+frexp	true	1	3
+frexp fraction	true	-2.3283064365386963E-10	-1
+frexp zero	true	0	-inf
+ldexp	true	1024
+ldexp fraction	true	6
+deg	true	180
+deg one	true	57.29577951308232
+rad	true	3.141592653589793
+rad one	true	0.017453292519943295
+max	true	3
+max one	true	7
+max negative	true	-1
+max mixed	true	2.5
+max no arguments	true	nil
+max nan	true	1
+min	true	1
+min one	true	7
+min negative	true	-2
+min no arguments	true	nil
+max strings	false	__lt not defined for operand java.lang.RuntimeException
+names	function	function	function	function	function
+more names	nil	nil	nil	nil	nil

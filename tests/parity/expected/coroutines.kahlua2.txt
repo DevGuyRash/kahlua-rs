@@ -1,0 +1,39 @@
+type	coroutine
+status fresh	true	suspended
+inside	1	2
+resume 1	true	3
+status suspended	true	suspended
+resumed with	sent
+resume 2	true	sent	second
+resumed again with	again
+resume 3	true	returned	42
+status dead	true	dead
+resume dead	false	Can not resume coroutine that is in status: dead
+running in main	1	nil
+running inside	1	coroutine
+status of self	true	running
+resume running	true
+empty coroutine	true
+empty coroutine status	true	dead
+yield nothing	true
+yield nil	true	nil
+yield three	true	1	nil	3
+return nothing	true
+yield in main	false	string	Can not yield outside of a coroutine
+yield across pcall	false	Cannot read field "restoreTop" because "<local1>" is null	
+status after that	true	dead
+inner resume	true	from the inner one
+inner status	true	suspended
+outer resume	true	from the outer one
+status of inner from main	true	suspended
+inner resume again	true	inner done
+outer resume again	true	true	outer done
+resume self	true	false	Cannot read field "restoreTop" because "<local1>" is null	
+resume twice	true	waiting
+resume from another	true	true	true	done
+create non function	false	string	argument must be a lua function
+create nil	false	string	missing argument #1to 'create'
+resume non thread	false	string	argument must be a coroutine
+status non thread	false	string	argument must be a coroutine
+wrap non function	false	string	argument must be a lua function
+loop	true:1 true:2 true:3 true:counted

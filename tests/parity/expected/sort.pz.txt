@@ -1,0 +1,22 @@
+numbers	1,2,3,4,5,6,7,8,9
+ties plain	1,1,1,2,2,3,3
+ties tagged	1:7 1:2 1:4 2:3 2:6 3:1 3:5
+sorted input	1:1 2:2 3:3 4:4 5:5
+reversed input	1:5 2:4 3:3 4:2 5:1
+all equal	7:1 7:2 7:3 7:4
+single	only
+empty	#0
+strings	,Apple,Banana,apple,banana,pear
+comparator reversed	9,8,7,6,5,4,3,2,1
+comparator by length	b,a,aa,bb,ab
+comparator error	false	comparator said no
+comparator always true	true	1,2,5,4,3
+comparator always false	true	3,1,2,5,4
+sort mixed types	false	__lt not defined for operand java.lang.RuntimeException
+sort with holes	true	3
+sort nil	false	__len not defined for operand java.lang.RuntimeException
+sort bad comparator	false	Object 5.0 did not have __call metatable set java.lang.RuntimeException
+descending 10	true	1..10
+descending 50	true	1..50
+descending 90	true	1..90
+descending 300	true	1..300

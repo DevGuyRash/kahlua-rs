@@ -1,0 +1,15 @@
+inserted	b=1 a=2 c=3
+reassigned	b=1 a=20 c=3
+removed	a=20 c=3
+re-added	a=20 c=3 b=10
+appended	a=20 c=3 b=10 d=4 e=5
+removed and re-added	a=20 b=10 d=4 c=30
+mixed keys	1=one name=named 2=two true=yes 0.5=half
+constructor	x=ex y=why 1=10 2=20 3=30
+array	1=1 2=4 3=9 4=16 5=25 6=36 7=49 8=64
+array holes	1=1 3=9 5=25 7=49
+array refilled	1=1 3=9 5=25 7=49 2=-2 4=-4 6=-6 8=-8
+twenty keys	key1,key2,key3,key4,key5,key6,key7,key8,key9,key10,key11,key12,key13,key14,key15,key16,key17,key18,key19,key20
+iterator across insert	a b
+table.pairs is pairs	true
+empty table	0

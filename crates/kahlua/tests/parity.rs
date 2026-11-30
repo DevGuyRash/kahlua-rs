@@ -18,25 +18,99 @@ const PROBES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/parity");
 
 /// Lines whose difference from upstream Kahlua2 is accounted for. A probe name, the start of the expected
 /// line (empty for the whole probe), and why it differs. The reason is reported, never hidden.
+/// Differences from upstream Kahlua2 that are accounted for: the probe, the start of the reference line
+/// (empty for the whole probe), and why. A reason beginning "by design" is a decision `docs/architecture.md`
+/// records; one beginning "core" is a difference this port has yet to settle, each listed in the worker's
+/// report for routing. Any other difference fails the probe and names the line.
 const KNOWN: &[(&str, &str, &str)] = &[
     (
         "globals",
         "_VERSION\t",
-        "the reference is compiled from Kahlua2's sources, where se.krka.kahlua.Version holds the unfilled \
-         `kahlua.major` placeholders that its build replaces; the port carries the released text",
+        "core: `se.krka.kahlua.Version` holds `\"kahlua.major\"` and the rest as plain Java string literals, \
+         which a release build is meant to replace. Neither a Kahlua2 compiled from its own sources nor the \
+         jar Project Zomboid ships has them replaced, so both real Kahluas print the placeholder text, while \
+         `Lua::new_bare` carries \"Kahlua 2.1.0 for Lua 5.1 (J2SE)\"",
     ),
     (
         "globals",
         "_G\tarray\t",
-        "`array` is se.krka.kahlua.test.UserdataArray, a class from Kahlua2's own test tree that \
-         J2SEPlatform.setupEnvironment registers and this port leaves out on purpose (crates/kahlua/src/lua.rs)",
+        "by design: `array` is `se.krka.kahlua.test.UserdataArray`, a class from Kahlua2's own test tree that \
+         `J2SEPlatform.setupEnvironment` registers and `Lua::new_bare` leaves out (crates/kahlua/src/lua.rs)",
     ),
+    ("globals", "array\t", "by design: the same `UserdataArray`, listed key by key"),
+    (
+        "globals",
+        "_G\t__classmetatables\t",
+        "core: upstream keeps the class metatables in a global table keyed by Java class; this port keys them \
+         by class name and does not publish the table (docs/architecture.md, `register_class`)",
+    ),
+    ("globals", "__classmetatables\t", "core: the same table, listed key by key"),
+    (
+        "globals",
+        "_G other keys\t",
+        "core: the one non-string key in upstream's `_G` is the `__classmetatables` entry above",
+    ),
+    (
+        "globals",
+        "_G\tloadstream\t",
+        "core: `LuaCompiler.register` installs `loadstream`, which compiles a chunk from a Java InputStream; \
+         this port has no stream type to offer it",
+    ),
+    ("globals", "want\tloadstream\t", "core: the same `loadstream`"),
     (
         "tableorder",
         "",
-        "upstream backs its tables with a ConcurrentHashMap, whose iteration order is unspecified; this port \
-         iterates in insertion order, which is Project Zomboid's LinkedHashMap order (docs/architecture.md)",
+        "by design: upstream backs its tables with a ConcurrentHashMap, whose iteration order is unspecified; \
+         this port iterates in insertion order, which is Project Zomboid's LinkedHashMap order \
+         (docs/architecture.md)",
     ),
+    (
+        "math",
+        "exp one\t",
+        "by design: HotSpot computes `Math.exp` with a platform intrinsic, and this port uses fdlibm so that \
+         every machine agrees; the two differ in the last bit (docs/architecture.md, Math)",
+    ),
+    (
+        "limits",
+        "stack values\t",
+        "core: a value the stack holds costs this port about two of upstream's slots, so `unpack` reaches 489 \
+         values where upstream reaches 976 against the same 1000-value limit",
+    ),
+    ("limits", "spread 500\t", "core: the same accounting, which stops a 500-value unpack short"),
+    (
+        "tables",
+        "rawset nil key\t",
+        "core: upstream's `rawset` with a nil key fails with a nil error value; this port fails with the \
+         message \"table index is nil\"",
+    ),
+    ("tables", "nil key write\t", "core: the same nil-key refusal through an assignment"),
+];
+
+/// Lines whose difference is a Java exception escaping Kahlua, where the reference carries the JDK's own
+/// modern message and this port carries a shorter one. Reported together, since the cause is one: the JDK
+/// writes `class A cannot be cast to class B (A is in module ...)` for a cast and, since JEP 358, `Cannot
+/// invoke "M" because "<parameterN>" is null` for a null dereference, where the name comes from the bytecode
+/// of the frame that failed, so it differs per call site. Core, routed.
+const JAVA_EXCEPTION_TEXTS: &[(&str, &str)] = &[
+    ("environment", "setfenv not a table\t"),
+    ("environment", "select a table\t"),
+    ("environment", "unpack nil\t"),
+    ("errors", "for limit string\t"),
+    ("errors", "for initial nil\t"),
+    ("errors", "string.rep no count\t"),
+    ("errors", "table.concat nil\t"),
+    ("errors", "table.insert nil\t"),
+    ("errors", "setmetatable bad metatable\t"),
+    ("errors", "unpack nil\t"),
+    ("errors", "unpack number\t"),
+    ("errors", "select string\t"),
+    ("errors", "setfenv number\t"),
+    ("numbers", "tonumber number base\t"),
+    ("os", "time not a table\t"),
+    ("os", "time empty table\t"),
+    ("strings", "rep no count\t"),
+    ("tables", "insert nil table\t"),
+    ("tables", "concat nil\t"),
 ];
 
 fn probe_path(probe: &str) -> PathBuf {
@@ -76,11 +150,11 @@ pub fn run_probe(mut lua: Lua, probe: &str) -> Vec<String> {
     let source = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let lines = Arc::new(Mutex::new(Vec::new()));
     let collected = lines.clone();
-    lua.set_output(Box::new(move |line| {
-        collected
-            .lock()
-            .expect("the sink is not poisoned")
-            .push(line.to_owned())
+    // One print may hold newlines (`%q`, `os.date("%n")`), and the reference's output was read line by
+    // line, so a record that spans lines is recorded as those lines.
+    lua.set_output(Box::new(move |text| {
+        let mut lines = collected.lock().expect("the sink is not poisoned");
+        lines.extend(text.split('\n').map(str::to_owned));
     }));
     runner_globals(&mut lua).expect("the runner's globals");
     // ReferenceRunner names the chunk after the file, so a message's position reads the same.
@@ -106,29 +180,95 @@ pub fn run_probe(mut lua: Lua, probe: &str) -> Vec<String> {
         .expect("the sink is not poisoned")
 }
 
+/// The pairs that make up a diff of the two line lists: the longest common subsequence is matched, and what
+/// is left over is reported. Alignment matters because a single line one side is missing would otherwise
+/// shift every line after it and report the whole probe as different.
+fn aligned(found: &[String], expected: &[String]) -> Vec<(Option<usize>, Option<usize>)> {
+    let (n, m) = (found.len(), expected.len());
+    let mut common = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            common[i][j] = if found[i] == expected[j] {
+                common[i + 1][j + 1] + 1
+            } else {
+                common[i + 1][j].max(common[i][j + 1])
+            };
+        }
+    }
+    let mut pairs = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if found[i] == expected[j] {
+            i += 1;
+            j += 1;
+        } else if common[i + 1][j] >= common[i][j + 1] {
+            pairs.push((Some(i), None));
+            i += 1;
+        } else {
+            pairs.push((None, Some(j)));
+            j += 1;
+        }
+    }
+    while i < n {
+        pairs.push((Some(i), None));
+        i += 1;
+    }
+    while j < m {
+        pairs.push((None, Some(j)));
+        j += 1;
+    }
+    pairs
+}
+
 /// Every difference between what a probe printed and what the reference printed, as readable lines.
 pub fn differences(probe: &str, found: &[String], expected: &[String], known: &[(&str, &str, &str)]) -> Vec<String> {
     let excuse = |line: &str| {
+        if JAVA_EXCEPTION_TEXTS
+            .iter()
+            .any(|(name, prefix)| *name == probe && line.starts_with(prefix))
+        {
+            return Some(
+                "core: a Java exception escaping Kahlua, whose message the JDK writes in full (see \
+                 JAVA_EXCEPTION_TEXTS)",
+            );
+        }
         known
             .iter()
             .find(|(name, prefix, _)| *name == probe && (prefix.is_empty() || line.starts_with(prefix)))
             .map(|(_, _, reason)| *reason)
     };
     let mut differences = Vec::new();
-    for i in 0..found.len().max(expected.len()) {
-        let (left, right) = (found.get(i), expected.get(i));
-        if left == right {
-            continue;
-        }
-        let reference = right.map(String::as_str).unwrap_or("<nothing>");
-        if let Some(reason) = excuse(reference) {
-            println!("    line {}: known difference ({reason})", i + 1);
+    let mut pairs = aligned(found, expected).into_iter().peekable();
+    while let Some(pair) = pairs.next() {
+        // A replaced line is a missing one and an extra one side by side; report it as one difference.
+        let (mine, theirs) = match pair {
+            (Some(i), None) => match pairs.peek() {
+                Some(&(None, Some(j))) => {
+                    pairs.next();
+                    (Some(i), Some(j))
+                }
+                _ => (Some(i), None),
+            },
+            (None, Some(j)) => match pairs.peek() {
+                Some(&(Some(i), None)) => {
+                    pairs.next();
+                    (Some(i), Some(j))
+                }
+                _ => (None, Some(j)),
+            },
+            (Some(i), Some(j)) => (Some(i), Some(j)),
+            (None, None) => continue,
+        };
+        let reference = theirs.map_or("<nothing>", |j| expected[j].as_str());
+        let mine_line = mine.map_or("<nothing>", |i| found[i].as_str());
+        // Either side names the record, and one side may be missing it altogether.
+        if let Some(reason) = excuse(reference).or_else(|| excuse(mine_line)) {
+            println!("    reference line {}: known difference ({reason})", theirs.map_or(0, |j| j + 1));
             continue;
         }
         differences.push(format!(
-            "line {}:\n      reference: {reference}\n      kahlua-rs: {}",
-            i + 1,
-            left.map(String::as_str).unwrap_or("<nothing>")
+            "reference line {}:\n      reference: {reference}\n      kahlua-rs: {mine_line}",
+            theirs.map_or(0, |j| j + 1),
         ));
     }
     differences

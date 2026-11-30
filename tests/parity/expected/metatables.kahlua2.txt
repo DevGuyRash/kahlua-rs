@@ -1,0 +1,44 @@
+add	add(table,number)	add(number,table)	add(table,table)
+sub	sub(table,number)	sub(number,table)
+mul	mul(table,number)	mul(number,table)
+div	div(table,number)	div(number,table)
+mod	mod(table,number)	mod(number,table)
+pow	pow(table,number)	pow(number,table)
+unm	unm(table)
+concat	concat(table,string)	concat(string,table)	concat(table,number)	concat(table,table)
+len	0
+eq same handler	true	false
+eq different	false	false
+eq self	true
+lt	true	true
+le	false
+index missing	index:missing	index:1
+index present	mine
+newindex	nil	value
+newindex existing	replaced	nil
+call	call	2	1	2
+tostring	a described table
+getmetatable	true
+type	table
+protected getmetatable	locked
+protected setmetatable	false	string	cannot change a protected metatable
+index table	from the base	nil	nil
+proxy	through the proxy	nil	through the proxy
+chain	one deep	nil
+no metatable	nil	nil	nil	nil
+string metatable	true	table
+set to nil	nil	nil
+setmetatable returns	true
+rawequal	false	true	true	true	false
+rawlen style	3
+one handler	only add
+missing handler	false	string	__sub not defined for operands
+tostring handler	NUMBER
+tostring twice	NUMBER/NUMBER
+lt one side	false	string	__lt not defined for operand
+lt other side	false	string	__lt not defined for operand
+eq with a number	false	false
+index recursion	stopped
+index called	2
+metamethods on strings	ab	3
+__index on a userdata class	table

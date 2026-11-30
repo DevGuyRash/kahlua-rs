@@ -1,0 +1,104 @@
+index nil local	false	string	attempted index: y of non-table: null java.lang.RuntimeException
+index nil global	false	string	attempted index: field of non-table: null java.lang.RuntimeException
+index number	false	string	attempted index: x of non-table: 5.0 java.lang.RuntimeException
+index boolean	false	string	attempted index: x of non-table: true java.lang.RuntimeException
+index string key	false	string	attempted index: key of non-table: null java.lang.RuntimeException
+write to nil	false	string	attempted index of non-table java.lang.RuntimeException
+write to number	false	string	attempted index of non-table java.lang.RuntimeException
+call nil	false	string	Object tried to call nil in call nil java.lang.RuntimeException
+call nil global	false	string	Object tried to call nil in call nil global java.lang.RuntimeException
+call number	false	string	Object 5.0 did not have __call metatable set java.lang.RuntimeException
+call string	false	string	Object text did not have __call metatable set java.lang.RuntimeException
+call table	false	string	Object table 0xID did not have __call metatable set java.lang.RuntimeException
+method on nil	false	string	attempted index: method of non-table: null java.lang.RuntimeException
+method missing	false	string	Object tried to call nil in method missing java.lang.RuntimeException
+add table	false	string	__add not defined for operands in add table java.lang.RuntimeException
+add nil	false	string	__add not defined for operands in add nil java.lang.RuntimeException
+add boolean	false	string	__add not defined for operands in add boolean java.lang.RuntimeException
+add bad string	false	string	__add not defined for operands in add bad string java.lang.RuntimeException
+subtract table	false	string	__sub not defined for operands in subtract table java.lang.RuntimeException
+multiply nil	false	string	__mul not defined for operands in multiply nil java.lang.RuntimeException
+divide table	false	string	__div not defined for operands in divide table java.lang.RuntimeException
+modulo table	false	string	__mod not defined for operands in modulo table java.lang.RuntimeException
+power table	false	string	__pow not defined for operands in power table java.lang.RuntimeException
+negate table	false	string	tried to call nil java.lang.RuntimeException
+negate string	false	string	tried to call nil java.lang.RuntimeException
+concat table	false	string	__concat not defined for operands: table 0xID and  java.lang.RuntimeException
+concat nil	false	string	__concat not defined for operands: null and  java.lang.RuntimeException
+concat boolean	false	string	__concat not defined for operands: true and  java.lang.RuntimeException
+length number	false	string	__len not defined for operand java.lang.RuntimeException
+length nil	false	string	__len not defined for operand java.lang.RuntimeException
+length boolean	false	string	__len not defined for operand java.lang.RuntimeException
+compare number string	false	string	__lt not defined for operand java.lang.RuntimeException
+compare string number	false	string	__lt not defined for operand java.lang.RuntimeException
+compare tables	false	string	__lt not defined for operand java.lang.RuntimeException
+compare booleans	false	string	__lt not defined for operand java.lang.RuntimeException
+compare nil	false	string	__lt not defined for operand java.lang.RuntimeException
+compare le mixed	false	string	__le not defined for operand java.lang.RuntimeException
+for limit string	false	string	class java.lang.String cannot be cast to class java.lang.Double (java.lang.String and java.lang.Double are in module java.base of loader 'bootstrap') java.lang.ClassCastException
+for step zero	true	nil	nil
+for initial nil	false	string	Cannot invoke "java.lang.Double.doubleValue()" because "o" is null java.lang.NullPointerException
+error string	false	string	se.krka.kahlua.vm.KahluaException boom in error java.lang.RuntimeException
+error level 0	false	string	se.krka.kahlua.vm.KahluaException boom in error java.lang.RuntimeException
+error level 2	false	string	from the caller
+error level 3	false	string	from higher up
+error nested level	false	string	inner
+error no arguments	true	nil	nil
+error nil	false	string	se.krka.kahlua.vm.KahluaException nil in error java.lang.RuntimeException
+error number	false	string	se.krka.kahlua.vm.KahluaException 42.0 in error java.lang.RuntimeException
+error boolean	false	string	se.krka.kahlua.vm.KahluaException true in error java.lang.RuntimeException
+error table	false	string	se.krka.kahlua.vm.KahluaException table 0xID in error java.lang.RuntimeException
+error function	false	string	se.krka.kahlua.vm.KahluaException print in error java.lang.RuntimeException
+error in metamethod	false	string	Method name is null java.lang.NullPointerException
+error in comparator	false	string	from the comparator
+pcall result count	4
+pcall result types	false	string	string	userdata
+pcall result count on success	3
+error keeps the value	false	false	string
+error with no position	false	se.krka.kahlua.vm.KahluaException plain in error java.lang.RuntimeException
+pcall returns everything	true	1	2	3
+pcall of a non function	false	tried to call a non-function java.lang.RuntimeException
+pcall of nil	false	tried to call nil java.lang.RuntimeException
+pcall of a table	false	tried to call a non-function java.lang.RuntimeException
+pcall with arguments	true	7
+pcall nested	true	false	se.krka.kahlua.vm.KahluaException twice in error java.lang.RuntimeException	at error
+	<userdata>
+pcall no arguments	true	false	tried to call nil java.lang.RuntimeException		<userdata>
+assert false	false	string	assertion failed
+assert nil	false	string	assertion failed
+assert message	false	string	a message of my own
+assert table message	false	table	<table>
+assert passes	1	2	3
+assert returns	value
+string.sub nil	false	string	java.lang.RuntimeException missing argument #1 to 'sub' in sub java.lang.RuntimeException
+string.sub no arguments	false	string	java.lang.RuntimeException missing argument #1 to 'sub' in sub java.lang.RuntimeException
+string.upper number	true	string	5
+string.format bad	false	string	java.lang.RuntimeException bad argument #2 to 'format' (double expected, got nil) in format java.lang.RuntimeException
+string.find nil pattern	false	string	java.lang.RuntimeException java.lang.RuntimeException: missing argument #2 to 'find' in find java.lang.RuntimeException
+string.rep no count	false	string	Cannot invoke "java.lang.Double.doubleValue()" because "o" is null java.lang.NullPointerException
+table.concat nil	false	string	java.lang.NullPointerException Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "table" is null in table.concat java.lang.RuntimeException
+table.insert nil	false	string	java.lang.NullPointerException Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "t" is null in table.insert java.lang.RuntimeException
+math.floor string	false	string	java.lang.RuntimeException bad argument #1 to 'floor' (double expected, got nil) in math.floor java.lang.RuntimeException
+math.floor nil	false	string	java.lang.RuntimeException Not enough arguments in math.floor java.lang.RuntimeException
+math.max no arguments	true	nil	nil
+tonumber bad base	false	string	java.lang.RuntimeException base out of range in tonumber java.lang.RuntimeException
+tonumber no arguments	false	string	java.lang.RuntimeException Not enough arguments in tonumber java.lang.RuntimeException
+tostring no arguments	false	string	java.lang.RuntimeException Not enough arguments in tostring java.lang.RuntimeException
+type no arguments	false	string	java.lang.RuntimeException Not enough arguments in type java.lang.RuntimeException
+setmetatable number	false	string	java.lang.RuntimeException Could not set metatable for object in setmetatable java.lang.RuntimeException
+setmetatable bad metatable	false	string	java.lang.ClassCastException class java.lang.Double cannot be cast to class se.krka.kahlua.vm.KahluaTable (java.lang.Double is in module java.base of loader 'bootstrap'; se.krka.kahlua.vm.KahluaTable is in unnamed module of loader 'app') in setmetatable java.lang.RuntimeException
+getmetatable no arguments	false	string	java.lang.RuntimeException Not enough arguments in getmetatable java.lang.RuntimeException
+unpack nil	false	string	java.lang.NullPointerException Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "t" is null in unpack java.lang.RuntimeException
+unpack number	false	string	java.lang.ClassCastException class java.lang.Double cannot be cast to class se.krka.kahlua.vm.KahluaTable (java.lang.Double is in module java.base of loader 'bootstrap'; se.krka.kahlua.vm.KahluaTable is in unnamed module of loader 'app') in unpack java.lang.RuntimeException
+select zero	true	nil	nil
+select negative	true	nil	nil
+select string	false	string	java.lang.NullPointerException Cannot invoke "java.lang.Double.doubleValue()" because "o" is null in select java.lang.RuntimeException
+rawequal no arguments	false	string	java.lang.RuntimeException Not enough arguments in rawequal java.lang.RuntimeException
+setfenv number	false	string	java.lang.ClassCastException class java.lang.Double cannot be cast to class se.krka.kahlua.vm.KahluaTable (java.lang.Double is in module java.base of loader 'bootstrap'; se.krka.kahlua.vm.KahluaTable is in unnamed module of loader 'app') in setfenv java.lang.RuntimeException
+coroutine.resume number	false	string	java.lang.RuntimeException argument must be a coroutine in coroutine.resume java.lang.RuntimeException
+coroutine.status number	false	string	java.lang.RuntimeException argument must be a coroutine in coroutine.status java.lang.RuntimeException
+loadstring number	true	nil	nil
+loadstring syntax error	nil	[string "return +"]:1: unexpected symbol near `+`
+loadstring unfinished	nil	[string "if true then"]:1: 'end' expected near `<eof>`
+loadstring runtime error	false	from a loaded chunk
+loadstring named	false	named chunk

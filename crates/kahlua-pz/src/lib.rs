@@ -18,7 +18,7 @@ mod require;
 
 use std::path::Path;
 
-use kahlua::{Error, Lua};
+use kahlua::{Error, Lua, Value};
 
 pub use require::{Require, game_roots};
 
@@ -28,19 +28,25 @@ pub use require::{Require, game_roots};
 /// classes, which this crate never reads. So the install is named by the branch it came from and identified by
 /// what it does carry openly — the `stdlib.lua` the profile loads, whose length and hash are below.
 pub const CHECKED_BUILD: &str = "Project Zomboid Build 42, unstable branch";
-/// `_VERSION` as that install's Kahlua reports it.
-pub const CHECKED_KAHLUA_VERSION: &str = "Kahlua 2.1.0 for Lua 5.1 (J2SE)";
+/// `_VERSION` as that install's Kahlua reports it, from `tests/parity/expected/globals.pz.txt`.
+///
+/// `se.krka.kahlua.Version` holds `"kahlua.major"` and the rest as plain Java string literals, which a
+/// release build is meant to replace; neither the install's jar nor a Kahlua2 compiled from its own sources
+/// has them replaced, so this placeholder text is what both real Kahluas print.
+pub const CHECKED_KAHLUA_VERSION: &str = "Kahlua kahlua.major.kahlua.minor.kahlua.fix for Lua lua.version (J2SE)";
 /// The length and the FNV-1a hash of that install's `stdlib.lua`, so a host can tell whether it has the same one.
 pub const CHECKED_STDLIB_BYTES: usize = 3183;
 pub const CHECKED_STDLIB_HASH: u64 = 0xd30b_3af4_95f9_f685;
 
 /// How deep the game's Kahlua lets a program go, as `tests/parity/limits.lua` measured it.
 ///
-/// Upstream's `Coroutine` stops at 100 call frames and 1000 stack values. The probe measures how deep a
-/// recursion goes and how many values an `unpack` pushes, in each Kahlua; the shapes measured are the same, so
-/// the difference between the two recordings is the difference between the two constants.
-pub const MAX_FRAMES: usize = 100;
-pub const MAX_STACK: usize = 1000;
+/// Upstream's `Coroutine` stops at 100 call frames (`MAX_CALL_FRAME_STACK_SIZE`) and 1000 stack values
+/// (`MAX_STACK_SIZE`). The probe measures how deep a recursion goes and how many values an `unpack` pushes,
+/// in the same shapes in each Kahlua, so the difference between the two recordings is the difference between
+/// the two constants: `recursion depth` is 95 upstream and 995 in the game, and `stack values` 976 and 2976,
+/// which puts the game's own constants at 1000 frames and 3000 values.
+pub const MAX_FRAMES: usize = 1000;
+pub const MAX_STACK: usize = 3000;
 
 /// What the install the profile was built from says about itself.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -99,12 +105,16 @@ pub fn profile_build(game_dir: &Path) -> Result<(Lua, Build), Error> {
     let mut lua = Lua::new_bare();
     lua.set_call_limits(MAX_FRAMES, MAX_STACK);
     natives::register(&mut lua)?;
+    // The install's Kahlua reports the unreplaced placeholders of se.krka.kahlua.Version, which
+    // `globals.pz.txt` records; the core carries the text a release build would have produced.
+    let version = Value::Str(lua.heap_mut().intern(CHECKED_KAHLUA_VERSION)?);
+    lua.set_global("_VERSION", version)?;
     // The install's own stdlib.lua, in place of the one upstream embeds.
     let chunk = lua.load(&source, "stdlib.lua")?;
     lua.call(chunk, &[])?;
 
     let version = match lua.get_global("_VERSION") {
-        kahlua::Value::Str(text) => lua.heap().string(text).to_utf8_lossy(),
+        Value::Str(text) => lua.heap().string(text).to_utf8_lossy(),
         _ => String::new(),
     };
     let hash = fnv1a(source.as_bytes());

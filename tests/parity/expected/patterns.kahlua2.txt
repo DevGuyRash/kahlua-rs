@@ -1,0 +1,117 @@
+class %a	1	1
+all %a	[... 5.1: 42 ....., 7 .....; ._.-.!]	16
+class %A	4	4
+all %A	[Lua.........words....lines..a.b.c.]	18
+class %d	5	5
+all %d	[Lua ...: .. words, . lines; a_b-c!]	5
+class %D	1	1
+all %D	[....5.1..42........7..............]	29
+class %s	4	4
+all %s	[Lua.5.1:.42.words,.7.lines;.a_b-c!]	6
+class %S	1	1
+all %S	[... .... .. ...... . ...... ......]	28
+class %w	1	1
+all %w	[... ...: .. ....., . .....; ._.-.!]	21
+class %W	4	4
+all %W	[Lua.5.1..42.words..7.lines..a.b.c.]	13
+class %l	2	2
+all %l	[L.. 5.1: 42 ....., 7 .....; ._.-.!]	15
+class %u	1	1
+all %u	[.ua 5.1: 42 words, 7 lines; a_b-c!]	1
+class %p	6	6
+all %p	[Lua 5.1. 42 words. 7 lines. a.b.c.]	7
+class %c	nil
+all %c	[Lua 5.1: 42 words, 7 lines; a_b-c!]	0
+class %x	3	3
+all %x	[Lu. ...: .. wor.s, . lin.s; ._.-.!]	11
+class .	1	1
+all .	[..................................]	34
+find 1 %a+	true	1	3
+match 1 %a+	true	[Lua]
+find 2 %d+	true	5	5
+match 2 %d+	true	[5]
+find 3 %d%d	true	10	11
+match 3 %d%d	true	[42]
+find 4 [abc]	true	3	3
+match 4 [abc]	true	[a]
+find 5 [^abc]	true	1	1
+match 5 [^abc]	true	[L]
+find 6 [a-z]+	true	2	3
+match 6 [a-z]+	true	[ua]
+find 7 [A-Z]	true	1	1
+match 7 [A-Z]	true	[L]
+find 8 [%a%d]+	true	1	3
+match 8 [%a%d]+	true	[Lua]
+find 9 [%-]	true	32	32
+match 9 [%-]	true	[-]
+find 10 []]	true	nil
+match 10 []]	true	nil
+find 11 ^Lua	true	1	3
+match 11 ^Lua	true	[Lua]
+find 12 ^ua	true	nil
+match 12 ^ua	true	nil
+find 13 lines;$	true	nil
+match 13 lines;$	true	nil
+find 14 !$	true	34	34
+match 14 !$	true	[!]
+find 15 ^$	true	nil
+match 15 ^$	true	nil
+find 16 ^.-$	true	1	34
+match 16 ^.-$	true	[Lua 5.1: 42 words, 7 lines; a_b-c!]
+find 17 %a*	true	1	3
+match 17 %a*	true	[Lua]
+find 18 %a-b	true	31	31
+match 18 %a-b	true	[b]
+find 19 %d?	true	1	0
+match 19 %d?	true	[]
+find 20 %s%d+	true	4	5
+match 20 %s%d+	true	[ 5]
+find 21 (%d+)%s(%a+)	true	10	17	[42]	[words]
+match 21 (%d+)%s(%a+)	true	[42]	[words]
+find 22 ()42()	true	10	11	10	12
+match 22 ()42()	true	10	12
+find 23 %bab	true	29	31
+match 23 %bab	true	[a_b]
+find 24 %b()	true	nil
+match 24 %b()	true	nil
+find 25 %f[%a]%a+	true	1	3
+match 25 %f[%a]%a+	true	[Lua]
+find 26 %%	true	nil
+match 26 %%	true	nil
+find 27 a%_b	true	29	31
+match 27 a%_b	true	[a_b]
+find 28 a_b	true	29	31
+match 28 a_b	true	[a_b]
+find 29 5%.1	true	5	7
+match 29 5%.1	true	[5.1]
+find 30 5.1	true	5	7
+match 30 5.1	true	[5.1]
+find 31 %d+%.%d+	true	5	7
+match 31 %d+%.%d+	true	[5.1]
+greedy	[a>><<b]
+lazy	[a]
+optional	[color]	[colour]
+anchor in gsub	[baa]	1
+nested captures	[key=value]	[key]	[value]
+empty capture	1
+capture index	3	4	[l]	[l]
+gsub anchored	[Xabc]	1
+gsub class	[a<1>b<2>]	2
+gsub backref	[hello]	1
+gsub whole	[hellllo]	1
+gsub limit 0	[aaa]	0
+gsub limit many	[bbb]	3
+gsub empty pattern	[-a-b-]	3
+gsub dollar	[ab!]	1
+gsub bad ref	false	[invalid capture index]
+gsub bad class	false	[malformed pattern (ends with '%')]
+gsub unfinished set	false	[malformed pattern (missing ']')]
+gsub unbalanced	false	[unfinished capture]
+gsub bad quantifier	true	nil
+malformed balance	false	[unbalanced pattern]
+malformed frontier	false	[missing '[' after '%%f' in pattern]
+gsub replacement type	false	[string/function/table expected, got true]
+gsub replacement number	true	[7bc]	1
+gmatch pairs	x1,y2,z3
+gmatch empty matches	11
+gmatch words	spaced|out	2

@@ -1,0 +1,175 @@
+tostring 1	0
+tostring 2	1
+tostring 3	-1
+tostring 4	7
+tostring 5	10
+tostring 6	100
+tostring 7	1000
+tostring 8	65535
+tostring 9	0.5
+tostring 10	0.1
+tostring 11	0.001
+tostring 12	0.3333333333333333
+tostring 13	0.6666666666666666
+tostring 14	1.5
+tostring 15	-1.5
+tostring 16	3.14159265358979
+tostring 17	10000000000000
+tostring 18	1.0E14
+tostring 19	1.0E15
+tostring 20	1.0E16
+tostring 21	1.0E100
+tostring 22	1.0E-5
+tostring 23	1.5E-5
+tostring 24	1.0E-300
+tostring 25	1.23456789012345E14
+tostring 26	1.234567890123456E15
+tostring 27	1234567
+tostring 28	2147483648
+tostring 29	2147483647
+tostring 30	-2147483648
+tostring 31	4.503599627370496E15
+tostring 32	9.007199254740992E15
+tostring 33	9.007199254740992E15
+tostring 34	4.611686018427388E18
+tostring 35	9.223372036854776E18
+tostring 36	inf
+tostring 37	-inf
+tostring 38	nan
+tostring 39	1.7976931348623157E308
+tostring 40	4.9E-324
+tostring 41	16
+tostring 42	255
+tostring 43	4294967295
+minus zero	0
+minus zero divided	-inf
+integral float	3
+huge integral	1.00000000000001E14
+roundtrip 1	true	0
+roundtrip 2	true	1
+roundtrip 3	true	-1
+roundtrip 4	true	7
+roundtrip 5	true	10
+roundtrip 6	true	100
+roundtrip 7	true	1000
+roundtrip 8	true	65535
+roundtrip 9	true	0.5
+roundtrip 10	true	0.1
+roundtrip 11	true	0.001
+roundtrip 12	true	0.3333333333333333
+roundtrip 13	true	0.6666666666666666
+roundtrip 14	true	1.5
+roundtrip 15	true	-1.5
+roundtrip 16	true	3.14159265358979
+roundtrip 17	true	10000000000000
+roundtrip 18	true	1.0E14
+roundtrip 19	true	1.0E15
+roundtrip 20	true	1.0E16
+roundtrip 21	true	1.0E100
+roundtrip 22	true	1.0E-5
+roundtrip 23	true	1.5E-5
+roundtrip 24	true	1.0E-300
+roundtrip 25	true	1.23456789012345E14
+roundtrip 26	true	1.234567890123456E15
+roundtrip 27	true	1234567
+roundtrip 28	true	2147483648
+roundtrip 29	true	2147483647
+roundtrip 30	true	-2147483648
+roundtrip 31	true	4.503599627370496E15
+roundtrip 32	true	9.007199254740992E15
+roundtrip 33	true	9.007199254740992E15
+roundtrip 34	true	4.611686018427388E18
+roundtrip 35	true	9.223372036854776E18
+roundtrip 36	true	inf
+roundtrip 37	true	-inf
+roundtrip 38	false	nan
+roundtrip 39	true	1.7976931348623157E308
+roundtrip 40	true	4.9E-324
+roundtrip 41	true	16
+roundtrip 42	true	255
+roundtrip 43	true	4294967295
+tonumber 1	0
+tonumber 2	10
+tonumber 3	10
+tonumber 4	10
+tonumber 5	10
+tonumber 6	nil
+tonumber 7	nil
+tonumber 8	nil
+tonumber 9	nil
+tonumber 10	nil
+tonumber 11	nil
+tonumber 12	nil
+tonumber 13	100
+tonumber 14	100
+tonumber 15	nil
+tonumber 16	0.5
+tonumber 17	5
+tonumber 18	5
+tonumber 19	-5
+tonumber 20	nil
+tonumber 21	inf
+tonumber 22	-inf
+tonumber 23	inf
+tonumber 24	inf
+tonumber 25	-inf
+tonumber 26	nan
+tonumber 27	nan
+tonumber 28	nan
+tonumber 29	10
+tonumber 30	10
+tonumber 31	10
+tonumber 32	10
+tonumber 33	16
+tonumber 34	3
+tonumber 35	nil
+tonumber 36	nil
+tonumber 37	0.5
+tonumber 38	inf
+tonumber 39	-inf
+tonumber 40	1.0E21
+tonumber 41	-3.5
+tonumber 42	nil
+tonumber 43	nil
+base 1	true	255
+base 2	true	255
+base 3	true	35
+base 4	true	35
+base 5	true	2
+base 6	true	10
+base 7	true	nil
+base 8	true	-255
+base 9	true	nil
+base 10	true	nil
+base 11	true	7
+base 12	true	7
+base 13	false	base out of range
+base 14	false	base out of range
+base 15	false	base out of range
+base 16	true	17
+base 17	true	127
+base 18	true	100
+tonumber number base	false	class java.lang.Double cannot be cast to class java.lang.String (java.lang.Double and java.lang.String are in module java.base of loader 'bootstrap')
+tonumber no args	false	Not enough arguments
+mod	2	-2	2	-2	1.5	-1.5	0
+mod edges	nan	nan	nan	inf	nan
+pow	1024	1.4142135623730951	4	-8	0.5	1	nan
+pow edges	nan	inf	1	inf	0
+unary minus	nan	-inf	5
+divide	inf	-inf	nan	3.5	-3.5	2
+equality	true	true	false	true	true
+compare	true	true	false	true	true	false	false
+concat	1	1.5	0.3333333333333333	inf	1.0E15	0
+coerce 1	true	11
+coerce 2	false	__add not defined for operands
+coerce 3	true	11
+coerce 4	true	200
+coerce 5	true	-4
+coerce 6	true	8
+coerce 7	true	2.5
+coerce 8	true	3
+coerce 9	true	-3
+coerce 10	true	inf
+coerce 11	false	__add not defined for operands
+coerce 12	true	20
+int truncation	true	false

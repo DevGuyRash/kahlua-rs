@@ -1,0 +1,39 @@
+type	coroutine
+status fresh	true	suspended
+inside	1	2
+resume 1	true	3
+status suspended	true	suspended
+resumed with	sent
+resume 2	true	sent	second
+resumed again with	again
+resume 3	true	returned	42
+status dead	true	dead
+resume dead	false	java.lang.RuntimeException Can not resume coroutine that is in status: dead in coroutine.resume java.lang.RuntimeException
+running in main	1	nil
+running inside	1	coroutine
+status of self	true	running
+resume running	true
+empty coroutine	true
+empty coroutine status	true	dead
+yield nothing	true
+yield nil	true	nil
+yield three	true	1	nil	3
+return nothing	true
+yield in main	false	string	java.lang.RuntimeException Can not yield outside of a coroutine in coroutine.yield java.lang.RuntimeException
+yield across pcall	false	Cannot read field "restoreTop" because "callFrame" is null	
+status after that	true	dead
+inner resume	true	from the inner one
+inner status	true	suspended
+outer resume	true	from the outer one
+status of inner from main	true	suspended
+inner resume again	true	inner done
+outer resume again	true	true	outer done
+resume self	true	false	Cannot read field "restoreTop" because "callFrame" is null	
+resume twice	true	waiting
+resume from another	true	true	true	done
+create non function	false	string	java.lang.RuntimeException argument must be a lua function in coroutine.create java.lang.RuntimeException
+create nil	false	string	java.lang.RuntimeException missing argument #1 to 'create' in coroutine.create java.lang.RuntimeException
+resume non thread	false	string	java.lang.RuntimeException argument must be a coroutine in coroutine.resume java.lang.RuntimeException
+status non thread	false	string	java.lang.RuntimeException argument must be a coroutine in coroutine.status java.lang.RuntimeException
+wrap non function	false	string	argument must be a lua function java.lang.RuntimeException
+loop	true:1 true:2 true:3 true:counted
