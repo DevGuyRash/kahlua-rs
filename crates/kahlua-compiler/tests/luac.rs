@@ -201,7 +201,10 @@ fn generated_chunks_that_reach_the_encoding_limits() {
 
     // A long chain of jump lists, and a long chain of upvalues through nested functions.
     let chain: String = (1..=200).map(|i| format!("elseif x == {i} then y = {i}\n")).collect();
-    cases.push(("long_chain", format!("local x, y = 1, 0\nif x == 0 then y = 0\n{chain}end\nreturn y")));
+    cases.push((
+        "long_chain",
+        format!("local x, y = 1, 0\nif x == 0 then y = 0\n{chain}end\nreturn y"),
+    ));
     let mut deep = String::from("local a = 1\n");
     for i in 0..60 {
         deep.push_str(&format!("local function f{i}()\n"));

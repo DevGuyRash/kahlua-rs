@@ -7,6 +7,12 @@
 //! `load_binary` takes everything a chunk carries, the local variables and upvalue names included, which Kahlua
 //! reads past and throws away. `dump` writes what Kahlua's `dump` writes and nothing else: big endian, a four byte
 //! `size_t`, zero for the line range, and no local variables or upvalue names.
+//!
+//! Every malformed chunk comes back as a `CompileError`. The twelve header checks carry Kahlua's own wording,
+//! since those are what a wrong file is named by; a length or count that no chunk could hold, which Kahlua lets
+//! fall through to a Java `NegativeArraySizeException`, `ArrayIndexOutOfBoundsException` or `OutOfMemoryError`,
+//! is named here instead. A prototype's name becomes an `Arc<str>`, as [`Proto::source`] holds it, so an unpaired
+//! surrogate in a chunk's name is replaced; Kahlua keeps it, because its name is a Java `String`.
 
 use std::sync::Arc;
 
@@ -384,6 +390,11 @@ fn dump_proto(w: &mut Writer, proto: &Proto) {
 
 /// Write a Lua 5.1 binary chunk, as Kahlua's `Prototype.dump` does: big endian, a four byte `size_t`, and only the
 /// line table of the debug information.
+///
+/// A chunk cannot hold a string whose modified UTF-8 form is 65536 bytes or longer, because Kahlua reads one with
+/// `DataInputStream.readUTF`, whose length is two bytes wide. Kahlua's `dump` refuses such a string, through the
+/// `IOException` that `writeUTF` raises; this one writes the length it has, so the chunk is refused when it is
+/// read instead of when it is written. [`load_binary`] names it: `Could not load bytecode:Too long string:<n>`.
 pub fn dump(proto: &Proto) -> Vec<u8> {
     let mut w = Writer { bytes: Vec::new() };
     // signature

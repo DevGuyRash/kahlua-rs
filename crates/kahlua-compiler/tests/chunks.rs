@@ -198,3 +198,43 @@ fn a_number_constant_keeps_its_bits_through_a_chunk() {
     assert!(bits.contains(&0.0f64.to_bits()));
     assert!(bits.contains(&0.1f64.to_bits()));
 }
+
+/// A chunk cannot carry a string of 65536 bytes or more, so `dump` writes a length the reader refuses. Kahlua's
+/// own `dump` refuses it instead, through `writeUTF`; either way no such chunk can be read back.
+#[test]
+fn a_string_too_long_for_a_chunk_is_refused_when_the_chunk_is_read() {
+    let source = format!("return \"{}\"", "x".repeat(70_000));
+    let p = compile(&source, "@t").expect("it compiles");
+    let error = load_binary(&dump(&p), "?").map(|_| ()).expect_err("it cannot be read");
+    assert_eq!(error.message(), "Could not load bytecode:Too long string:70000");
+    // One byte under the limit is fine.
+    let source = format!("return \"{}\"", "x".repeat(65_535));
+    let p = compile(&source, "@t").expect("it compiles");
+    assert_eq!(load_binary(&dump(&p), "?").expect("it loads"), as_dumped(&p));
+}
+
+/// `setlist` writes the count of a constructor longer than `MAXARG_C` blocks as a bare word in the code. When a
+/// jump follows it, the compiler looks at that word to see whether a test controls the jump, and its low six bits
+/// need not name an opcode. Kahlua throws an ArrayIndexOutOfBoundsException out of the compiler here, and Lua 5.1
+/// reads past the end of its own table; this port treats a word that is not an instruction as not a test.
+#[test]
+fn a_constructor_whose_count_word_is_no_opcode_still_compiles() {
+    // 27451 fields make the count 550, whose low six bits are 38: one past the last opcode.
+    let fields = "1,".repeat(27_451);
+    let source = format!("if x then local t = {{{fields}}} else end return 1");
+    let p = compile(&source, "@t").expect("it compiles");
+    use kahlua_compiler::opcode::{OP_JMP, OP_SETLIST, c, op};
+    let words = &p.code;
+    // closelistfield flushes every fifty fields, so the last SETLIST is the one lastlistfield wrote.
+    let setlist = words.iter().rposition(|&i| op(i) == OP_SETLIST).expect("a SETLIST");
+    assert_eq!(c(words[setlist]), 0, "the count did not fit in C");
+    assert_eq!(words[setlist + 1], 550, "so it follows as a bare word");
+    assert_eq!(words[setlist + 1] & 0x3f, 38, "whose low six bits name no opcode");
+    // And the jump the else arm needs is the instruction right after that word, which is what makes the
+    // compiler look at it.
+    assert_eq!(
+        op(words[setlist + 2]),
+        OP_JMP,
+        "the else arm jumps from just after the word"
+    );
+}

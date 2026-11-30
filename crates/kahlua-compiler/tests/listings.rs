@@ -310,3 +310,84 @@ fn a_table_constructor_flushes_every_fifty_fields() {
     assert_eq!(setlists, vec![(0, 50, 1), (0, 1, 2)]);
     assert_eq!(p.max_stack_size, 51);
 }
+
+/// `tests/luac.rs` cannot compare registers inside a vararg function, because `luac5.1` is built with
+/// `LUA_COMPAT_VARARG` and gives such a function a local named `arg` in register zero. These listings were
+/// worked out by hand from `LexState.parlist` and `FuncState.setreturns`, which is where the difference lives.
+#[test]
+fn a_vararg_function_numbers_its_registers_without_an_arg_local() {
+    #[track_caller]
+    fn inner(source: &str, params: u8, code: &str, k: &[&str]) {
+        let p = compile(source, "@t").unwrap_or_else(|e| panic!("{source}: {e}"));
+        let f = p.protos.first().expect("one child function");
+        assert_eq!(listing(f), code.trim_start_matches('\n'), "code of `{source}`");
+        let expected_k: String = k.iter().map(|s| format!("{s}\n")).collect();
+        assert_eq!(constants(f), expected_k, "constants of `{source}`");
+        assert!(f.is_vararg, "`{source}` declares a vararg function");
+        // parlist counts the parameters as nactvar less the VARARG_HASARG bit, which Kahlua's fork never sets,
+        // so `...` adds nothing where Lua 5.1 would have added the `arg` local and taken it back off again.
+        assert_eq!(f.num_params, params, "parameters of `{source}`");
+    }
+
+    // VARARG with B=0 takes every argument and sets the top, from register 0 because there is no `arg`.
+    inner(
+        "local function f(...) return ... end return f",
+        0,
+        "
+VARARG 0 0 0
+RETURN 0 0 0
+RETURN 0 1 0
+",
+        &[],
+    );
+    // One named parameter holds register 0, so the varargs start at 2 after the MOVE of `a` into 1.
+    inner(
+        "local function f(a, ...) return a, ... end return f",
+        1,
+        "
+MOVE 1 0 0
+VARARG 2 0 0
+RETURN 1 0 0
+RETURN 0 1 0
+",
+        &[],
+    );
+    // adjust_assign asks for exactly two values, so B is 3.
+    inner(
+        "local function f(...) local a, b = ... return b end return f",
+        0,
+        "
+VARARG 0 3 0
+RETURN 1 2 0
+RETURN 0 1 0
+",
+        &[],
+    );
+    // In a constructor, lastlistfield opens the VARARG again and SETLIST takes B=0 for "up to the top".
+    inner(
+        "local function f(...) local t = {...} return #t end return f",
+        0,
+        "
+NEWTABLE 0 0 0
+VARARG 1 0 0
+SETLIST 0 0 1
+LEN 1 0 0
+RETURN 1 2 0
+RETURN 0 1 0
+",
+        &[],
+    );
+    // A single call that is returned becomes a TAILCALL, and the assert in retstat ties its A to nactvar.
+    inner(
+        "local function f(...) return g(...) end return f",
+        0,
+        "
+GETGLOBAL 0 0
+VARARG 1 0 0
+TAILCALL 0 0 0
+RETURN 0 0 0
+RETURN 0 1 0
+",
+        &["\"g\""],
+    );
+}

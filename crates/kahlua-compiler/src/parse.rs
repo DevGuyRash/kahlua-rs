@@ -227,8 +227,14 @@ fn get_c_mode(m: u32) -> u32 {
     (u32::from(LUAP_OPMODES[m as usize]) >> 2) & 3
 }
 
+/// Whether an instruction is a test, which decides whether a jump at `pc` is controlled by the instruction before
+/// it. `setlist` writes the count of a long constructor as a bare word in the code, and the low six bits of that
+/// word need not be an opcode at all, so a word that is not one is simply not a test. Lua 5.1 and Kahlua both
+/// read past the end of their table here: Kahlua throws out of the compiler and C is undefined.
 fn test_t_mode(m: u32) -> bool {
-    u32::from(LUAP_OPMODES[m as usize]) & (1 << 7) != 0
+    LUAP_OPMODES
+        .get(m as usize)
+        .is_some_and(|&flags| u32::from(flags) & (1 << 7) != 0)
 }
 
 /// Converts an integer to a "floating point byte" `eeeeexxx`, whose value is `(1xxx) * 2^(eeeee - 1)` when
@@ -373,7 +379,11 @@ struct FuncState {
     upvalue_names: Vec<Arc<[u16]>>,
     upvalues_k: Vec<i32>,
     upvalues_info: Vec<i32>,
-    /// declared-variable stack: indices into `locvars`
+    /// declared-variable stack: indices into `locvars`.
+    ///
+    /// Kahlua narrows the index to a Java `short`, so a function that *declares* more than 32767 locals (only the
+    /// active count is capped at 200, and each block gives its own back) stores a negative index and throws an
+    /// ArrayIndexOutOfBoundsException out of the compiler. This holds the index whole.
     actvar: Vec<u16>,
 }
 
