@@ -16,8 +16,10 @@ use crate::{Error, ErrorKind, Lua, run_on_large_stack, runner};
 /// The chunk every worker runs.
 pub struct Script<'a> {
     pub source: &'a str,
-    /// The chunk name errors and tracebacks carry, as Kahlua's `loadstring` takes one.
-    pub name: &'a str,
+    /// The chunk name errors and tracebacks carry, as `loadstring(source, name)` takes one. `None`
+    /// is `loadstring(source)`: the chunk is named `stdin` and its compile errors are positioned by
+    /// its own first eighty characters.
+    pub name: Option<&'a str>,
 }
 
 /// What one worker did.
@@ -154,7 +156,10 @@ fn execute<L: Fn(usize, &str) + Send + 'static>(
         runner::register_clock(&mut lua)?;
         claims.register(&mut lua)?;
         setup(&mut lua, index)?;
-        let chunk = lua.load(script.source, script.name)?;
+        let chunk = match script.name {
+            Some(name) => lua.load(script.source, name)?,
+            None => lua.load_anonymous(script.source)?,
+        };
         let baseline = lua.instructions();
         let result = lua.call(chunk, &[]);
         instructions = lua.instructions() - baseline;
@@ -187,7 +192,7 @@ mod tests {
     fn script(source: &str) -> Script<'_> {
         Script {
             source,
-            name: "fixture",
+            name: Some("fixture"),
         }
     }
 

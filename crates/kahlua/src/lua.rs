@@ -146,6 +146,19 @@ impl Lua {
         }
     }
 
+    /// Compile `source` as `LuaCompiler.loadstring(source, globals)` does, with no name of its own:
+    /// the chunk is named `stdin`, and a compile error is positioned by the source's own text.
+    pub fn load_anonymous(&mut self, source: &str) -> Result<Value, Error> {
+        match kahlua_compiler::compile_anonymous(source) {
+            Ok(proto) => self.load_proto(proto, "stdin"),
+            Err(compile) => {
+                let mut error = Error::of(ErrorKind::Syntax, compile.into_message());
+                self.vm.finalize_error(&mut error);
+                Err(error)
+            }
+        }
+    }
+
     pub fn load_proto(&mut self, proto: Proto, chunk_name: &str) -> Result<Value, Error> {
         self.vm
             .load_proto(&proto, chunk_name, self.globals())
