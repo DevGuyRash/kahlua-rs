@@ -754,7 +754,11 @@ impl Vm {
                     }
                 }
                 OP_UNM => {
-                    let value = self.get(rb);
+                    // B may be constant-addressed here, and KahluaThread reads it as a register
+                    // anyway (KahluaThread.java:339), landing past the frame in Java's object stack
+                    // where the slot reads as null. So a slot this frame does not have reads as nil,
+                    // and the missing `__unm` then raises "tried to call nil" as Kahlua does.
+                    let value = self.active().stack.get(rb).copied().unwrap_or(Value::Nil);
                     if let Value::Number(number) = value {
                         self.registers()[ra] = Value::Number(-number);
                     } else if let Some(number) = self.raw_number(value) {

@@ -112,7 +112,11 @@ fn validate(proto: &Proto) -> Result<(), Error> {
             OP_NEWTABLE => reg(a),
             OP_SELF => reg(a + 1) && reg(b) && rk(c),
             OP_ADD..=OP_POW => reg(a) && rk(b) && rk(c),
-            OP_UNM | OP_NOT | OP_LEN => reg(a) && reg(b),
+            // `-nil`, `-true` and `-false` reach OP_UNM with a constant-addressed B, because the
+            // compiler forces a register only for a VK operand (parse.rs, `prefix`), exactly as
+            // Kahlua's fork does. KahluaThread still reads that B as a register.
+            OP_UNM => reg(a) && rk(b),
+            OP_NOT | OP_LEN => reg(a) && reg(b),
             OP_CONCAT => reg(a) && reg(c) && b <= c,
             OP_JMP | OP_FORPREP | OP_FORLOOP => {
                 targets.push(pc.checked_add_signed(sbx(i) as isize).ok_or_else(invalid)?);

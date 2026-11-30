@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    Clock, CoRef, Error, FnRef, Heap, NativeFn, Proto, TableRef, UdRef, Value, ValueType,
+    Clock, CoRef, Error, ErrorKind, FnRef, Heap, NativeFn, Proto, TableRef, UdRef, Value, ValueType,
     heap::OUT_OF_MEMORY,
     output::Output,
     vm::{Coroutine, Name, NativeClosure, NativeCode, Vm},
@@ -86,7 +86,7 @@ impl Lua {
         match kahlua_compiler::compile(source, chunk_name) {
             Ok(proto) => self.load_proto(proto, chunk_name),
             Err(compile) => {
-                let mut error = Error::runtime(compile.into_message());
+                let mut error = Error::of(ErrorKind::Syntax, compile.into_message());
                 self.vm.finalize_error(&mut error);
                 Err(error)
             }
