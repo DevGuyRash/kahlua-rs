@@ -47,7 +47,7 @@ print("setfenv level 2", pcall(function()
 	end
 	changer()
 	return inherited
-end)())
+end))
 
 local chunk = loadstring("return from_the_chunk")
 print("loadstring default env", tostring(chunk()))
@@ -63,7 +63,7 @@ print("loadstring with arguments", (function()
 end)())
 print("loadstring empty", (function()
 	local f = loadstring("")
-	return type(f), tostring(f())
+	return type(f), select("#", f())
 end)())
 print("loadstring name in error", (function()
 	local f = loadstring("error('positioned')", "thename")

@@ -123,5 +123,8 @@ local function sort_descending(n)
 	return t[1] .. ".." .. t[n]
 end
 for _, n in ipairs({ 10, 50, 90, 300 }) do
-	print("descending " .. n, pcall(sort_descending, n))
+	local ok, value = pcall(sort_descending, n)
+	local text = tostring(value)
+	local stop = type(value) == "string" and string.find(value, "\n", 1, true)
+	print("descending " .. n, ok, stop and string.sub(text, 1, stop - 1) or text)
 end

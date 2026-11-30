@@ -3,6 +3,21 @@
 -- `Coroutine.MAX_STACK_SIZE` (1000) and `KahluaThread.MAX_INDEX_RECURSION` (100); a Kahlua that raised them
 -- shows it here, and the measured depths say by how much.
 
+-- The first line of an outcome: a Kahlua's pcall hands back the stack trace as well as the message, and a
+-- trace from a thousand frames deep says nothing a reader of this file wants.
+local function first_line(value)
+	if type(value) ~= "string" then
+		return tostring(value)
+	end
+	local stop = string.find(value, "\n", 1, true)
+	return stop and string.sub(value, 1, stop - 1) or value
+end
+
+local function outcome(label, f, ...)
+	local ok, value = pcall(f, ...)
+	print(label, ok, first_line(value))
+end
+
 -- The largest n in 1..ceiling for which f(n) returns without raising, by doubling and then halving.
 local function largest(f, ceiling)
 	local function ok(n)
@@ -39,9 +54,9 @@ local function recurse(n)
 end
 print("recursion depth", largest(recurse, 131072))
 print("recursion 10", recurse(10))
-print("recursion 100", pcall(recurse, 100))
-print("recursion 200", pcall(recurse, 200))
-print("recursion 1000", pcall(recurse, 1000))
+outcome("recursion 100", recurse, 100)
+outcome("recursion 200", recurse, 200)
+outcome("recursion 1000", recurse, 1000)
 
 -- The value stack alone: one frame, n values pushed by unpack.
 local function spread(n)
@@ -53,8 +68,8 @@ local function spread(n)
 end
 print("stack values", largest(spread, 131072))
 print("spread 10", spread(10))
-print("spread 500", pcall(spread, 500))
-print("spread 2000", pcall(spread, 2000))
+outcome("spread 500", spread, 500)
+outcome("spread 2000", spread, 2000)
 
 -- Tail calls reuse the frame, so they are not bounded by the frame limit.
 local function tail(n)
@@ -63,7 +78,7 @@ local function tail(n)
 	end
 	return tail(n - 1)
 end
-print("tail 100000", pcall(tail, 100000))
+outcome("tail 100000", tail, 100000)
 
 -- A chain of metatables, each sending the lookup one step further: KahluaThread.MAX_INDEX_RECURSION.
 local function chain(n)
@@ -82,7 +97,7 @@ local function read_chain(n)
 end
 print("index chain depth", largest(read_chain, 4096))
 for _, n in ipairs({ 1, 10, 98, 99, 100, 101, 200 }) do
-	print("index chain " .. n, pcall(read_chain, n))
+	outcome("index chain " .. n, read_chain, n)
 end
 
 -- A chain of __newindex handlers, bounded by the same constant.
@@ -100,7 +115,7 @@ local function write_chain(n)
 end
 print("newindex chain depth", largest(write_chain, 4096))
 for _, n in ipairs({ 1, 99, 100, 101 }) do
-	print("newindex chain " .. n, pcall(write_chain, n))
+	outcome("newindex chain " .. n, write_chain, n)
 end
 
 -- Nested pcall: every step costs a native call as well as a Lua frame. A fixed ladder, never a search:
@@ -116,12 +131,12 @@ local function nest(n)
 	return value
 end
 for _, n in ipairs({ 1, 5, 20, 40 }) do
-	print("pcall nest " .. n, nest(n))
+	print("pcall nest " .. n, first_line(nest(n)))
 end
 
 -- The compiler's own limit on nested syntax levels (LexState's LUAI_MAXCCALLS).
 local function nested_source(n)
-	return string.rep("(", n) .. "1" .. string.rep(")", n)
+	return "return " .. string.rep("(", n) .. "1" .. string.rep(")", n)
 end
 local function compiles(n)
 	local chunk, message = loadstring(nested_source(n), "nested")
@@ -132,5 +147,5 @@ local function compiles(n)
 end
 print("syntax levels", largest(compiles, 4096))
 for _, n in ipairs({ 1, 50, 100, 200, 300 }) do
-	print("syntax level " .. n, pcall(compiles, n))
+	outcome("syntax level " .. n, compiles, n)
 end

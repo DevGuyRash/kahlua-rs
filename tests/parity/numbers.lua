@@ -62,6 +62,46 @@ print("divide", tostring(1 / 0), tostring(-1 / 0), tostring(0 / 0), 7 / 2, -7 / 
 print("equality", 0 == -zero, 1 / 0 == 1 / 0, 0 / 0 == 0 / 0, 0 / 0 ~= 0 / 0, 1 == 1.0)
 print("compare", 1 < 2, 2 <= 2, 2 < 2, -1 / 0 < 0, 0 < 1 / 0, 0 / 0 < 1, 0 / 0 <= 0 / 0)
 print("concat", 1 .. "", 1.5 .. "", (1 / 3) .. "", (1 / 0) .. "", 1e15 .. "", -0.0 .. "")
-print("coerce", "10" + 1, "0x10" + 0, " 10 " + 1, "1e2" * 2, "-3" - 1, "2" ^ "3", "10" / "4")
-print("coerce mod", "7" % "4", -("3"))
+-- Arithmetic on strings: whichever texts Kahlua's own coercion takes, and the error for the rest.
+local coercions = {
+	function()
+		return "10" + 1
+	end,
+	function()
+		return "0x10" + 0
+	end,
+	function()
+		return " 10 " + 1
+	end,
+	function()
+		return "1e2" * 2
+	end,
+	function()
+		return "-3" - 1
+	end,
+	function()
+		return "2" ^ "3"
+	end,
+	function()
+		return "10" / "4"
+	end,
+	function()
+		return "7" % "4"
+	end,
+	function()
+		return -("3")
+	end,
+	function()
+		return "inf" + 0
+	end,
+	function()
+		return "abc" + 1
+	end,
+	function()
+		return "10" + "10"
+	end,
+}
+for i = 1, #coercions do
+	print("coerce " .. i, pcall(coercions[i]))
+end
 print("int truncation", 2 ^ 53 == 2 ^ 53 + 1, 2 ^ 53 + 2 == 2 ^ 53)

@@ -30,28 +30,35 @@ local moment = 1700000000
 -- 2024-02-29T12:34:56Z, a leap day.
 local leap = 1709210096
 
-print("date iso", os.date("!%Y-%m-%d %H:%M:%S", moment))
-print("date iso leap", os.date("!%Y-%m-%d %H:%M:%S", leap))
-print("date local", os.date("%Y-%m-%d %H:%M:%S", moment))
-print("date epoch", os.date("!%Y-%m-%d %H:%M:%S", 0))
-print("date before epoch", os.date("!%Y-%m-%d %H:%M:%S", -86400))
-print("date fraction", os.date("!%Y-%m-%d %H:%M:%S", moment + 0.75))
+local function date(label, ...)
+	local ok, value = pcall(os.date, ...)
+	print(label, ok, type(value) == "string" and ("[" .. value .. "]") or tostring(value))
+end
 
-print("date flags", os.date("!%a|%A|%b|%B|%d|%H|%I|%j|%m|%M|%p|%S|%w|%y|%Y|%%", moment))
-print("date more flags", os.date("!%C|%D|%e|%h|%r|%R|%U|%V|%W|%x|%X", moment))
-print("date n", os.date("!%Y%nend", moment))
-print("date literal", os.date("!year %Y and nothing else", moment))
-print("date empty", "[" .. os.date("!", moment) .. "]")
-print("date unknown flag", pcall(os.date, "!%Q", moment))
-print("date trailing percent", pcall(os.date, "!%", moment))
+date("date iso", "!%Y-%m-%d %H:%M:%S", moment)
+date("date iso leap", "!%Y-%m-%d %H:%M:%S", leap)
+date("date local", "%Y-%m-%d %H:%M:%S", moment)
+date("date epoch", "!%Y-%m-%d %H:%M:%S", 0)
+date("date before epoch", "!%Y-%m-%d %H:%M:%S", -86400)
+date("date fraction", "!%Y-%m-%d %H:%M:%S", moment + 0.75)
+
+date("date flags", "!%a|%A|%b|%B|%d|%H|%I|%j|%m|%M|%p|%S|%w|%y|%Y|%%", moment)
+date("date more flags", "!%C|%D|%e|%h|%r|%R|%U|%V|%W|%x|%X", moment)
+date("date n", "!%Y%nend", moment)
+date("date literal", "!year %Y and nothing else", moment)
+date("date empty", "!", moment)
+date("date empty format", "", moment)
+date("date unknown flag", "!%Q", moment)
+date("date trailing percent", "!%", moment)
+date("date bang only in the middle", "%Y!%m", moment)
 
 print("table form", fields(os.date("!*t", moment)))
 print("table form local", fields(os.date("*t", moment)))
 print("table form leap", fields(os.date("!*t", leap)))
 print("table form epoch", fields(os.date("!*t", 0)))
 
-print("date default format type", type(os.date(nil, moment)))
-print("date default format", os.date("!%c", moment))
+date("date default format", nil, moment)
+date("date c", "!%c", moment)
 
 local made = os.time({ year = 2023, month = 11, day = 14, hour = 22, min = 13, sec = 20 })
 print("time from a table", tostring(made))
