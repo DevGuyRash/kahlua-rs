@@ -1,14 +1,19 @@
 use std::fmt;
 
-use crate::{StrRef, Value};
+use crate::Value;
 
 /// Errors keep an explicitly thrown Lua value and the Kahlua stack trace.
+///
+/// The trace prefix is `error`'s second argument (`BaseLib.java:282–289`), owned as the UTF-16 units
+/// Kahlua's `String` holds. A heap reference would not do: an error travels out of `Ctx::call`
+/// unrooted, so a native that catches one, calls back into Lua and rethrows would render a freed
+/// string.
 #[derive(Clone, Debug)]
 pub struct Error {
     pub value: Value,
     pub trace: String,
     pub(crate) message: Option<String>,
-    pub(crate) trace_prefix: Option<StrRef>,
+    pub(crate) trace_prefix: Option<Box<[u16]>>,
 }
 
 impl Error {

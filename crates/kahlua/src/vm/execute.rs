@@ -257,7 +257,7 @@ impl Vm {
                     if frame.kind == FrameKind::Protected {
                         let value = self.error_value(&error);
                         let trace = self.trace_value(&error);
-                        self.render_trace_prefix(&mut error);
+                        Self::render_trace_prefix(&mut error);
                         let bytes = error.trace.len() + error.message.as_ref().map_or(0, String::len);
                         let exception = self
                             .heap
@@ -484,22 +484,20 @@ impl Vm {
     }
 
     fn trace_value(&mut self, error: &Error) -> Value {
-        if let Some(prefix) = error.trace_prefix {
-            let units: Vec<_> = self
-                .heap
-                .string(prefix)
-                .units()
-                .chain(error.trace.encode_utf16())
-                .collect();
-            self.heap.intern_units(&units).map_or(self.empty, Value::Str)
-        } else {
-            self.heap.intern(&error.trace).map_or(self.empty, Value::Str)
-        }
+        let Some(prefix) = &error.trace_prefix else {
+            return self.heap.intern(&error.trace).map_or(self.empty, Value::Str);
+        };
+        let units: Vec<_> = prefix.iter().copied().chain(error.trace.encode_utf16()).collect();
+        self.heap.intern_units(&units).map_or(self.empty, Value::Str)
     }
 
-    fn render_trace_prefix(&self, error: &mut Error) {
+    /// Renders the prefix into the trace, as Kahlua's `Coroutine.stackTrace` already holds it.
+    fn render_trace_prefix(error: &mut Error) {
         if let Some(prefix) = error.trace_prefix.take() {
-            error.trace.insert_str(0, &self.heap.string(prefix).to_utf8_lossy());
+            let text: String = char::decode_utf16(prefix.iter().copied())
+                .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect();
+            error.trace.insert_str(0, &text);
         }
     }
 
@@ -757,7 +755,7 @@ impl Vm {
     }
 
     pub(crate) fn finalize_error(&mut self, error: &mut Error) {
-        self.render_trace_prefix(error);
+        Self::render_trace_prefix(error);
         error.value = self.error_value(error);
         if error.message.is_none() {
             if let Value::Str(string) = error.value {

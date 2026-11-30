@@ -1021,6 +1021,64 @@ fn coroutine_error_stringifies_the_original_value() {
 }
 
 #[test]
+fn a_native_can_rethrow_an_error_after_calling_back_into_lua() {
+    // A host "try/finally": run the first argument, run the cleanup whatever happened, rethrow. The
+    // cleanup's call may collect, so nothing the error carries may be a bare heap reference.
+    fn try_finally(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+        let error = ctx.call(ctx.arg(1), &[]).unwrap_err();
+        ctx.call(ctx.arg(2), &[])?;
+        Err(error)
+    }
+    let mut lua = Lua::new_bare();
+    lua.gc_stress(true);
+    let try_finally = Value::Function(lua.register("try_finally", try_finally).unwrap());
+    // error("x", "a" .. 1): the prefix is a fresh string no root but the error itself holds.
+    let raise = load(
+        &mut lua,
+        proto(
+            vec![
+                abx(OP_LOADK, 0, 0),
+                abx(OP_LOADK, 1, 1),
+                abc(OP_CONCAT, 0, 0, 1),
+                abx(OP_GETGLOBAL, 1, 2),
+                abx(OP_LOADK, 2, 3),
+                abc(OP_MOVE, 3, 0, 0),
+                abc(OP_CALL, 1, 3, 1),
+                returned(0, 0),
+            ],
+            vec![text("a"), number(1.0), text("error"), text("x")],
+            4,
+            0,
+        ),
+    );
+    lua.pin(raise);
+    // The cleanup builds a fresh string, so a freed prefix slot would be reused before it is read.
+    let cleanup = load(
+        &mut lua,
+        proto(
+            vec![
+                abx(OP_LOADK, 0, 0),
+                abx(OP_LOADK, 1, 1),
+                abc(OP_CONCAT, 0, 0, 1),
+                returned(0, 1),
+            ],
+            vec![text("b"), number(2.0)],
+            2,
+            0,
+        ),
+    );
+    lua.pin(cleanup);
+    let error = lua.call(try_finally, &[raise, cleanup]).unwrap_err();
+    assert_eq!(as_text(&lua, error.value), "x");
+    // BaseLib.java:282–289 puts the prefix in front of the frames the error unwound through.
+    assert!(
+        error.trace.starts_with("a1at error\n"),
+        "unexpected trace: {:?}",
+        error.trace
+    );
+}
+
+#[test]
 fn protected_call_trace_prefix_preserves_unpaired_utf16_units() {
     let mut lua = new_lua();
     let prefix = Value::Str(lua.heap_mut().intern_units(&[0xd800]).unwrap());
