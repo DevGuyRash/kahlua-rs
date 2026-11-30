@@ -115,10 +115,8 @@ fn embedding_and_base_environment() {
     ] {
         assert!(matches!(lua.get_global(name), Value::Function(_)), "{name}");
     }
-    assert_eq!(
-        lua.load("return 5", "fixture").unwrap_err().message(),
-        Some("compiler is not yet linked")
-    );
+    let five = lua.load("return 5", "fixture").unwrap();
+    assert_eq!(lua.call(five, &[]).unwrap(), vec![Value::Number(5.0)]);
     let echo = Value::Function(lua.register("echo", native_first).unwrap());
     let getter = proto(
         vec![abx(OP_GETGLOBAL, 0, 0), abc(OP_MOVE, 1, 0, 0), returned(1, 1)],
