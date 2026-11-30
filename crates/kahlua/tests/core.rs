@@ -1577,3 +1577,30 @@ fn the_value_stack_limit_counts_the_slots_kahlua_counts() {
         );
     }
 }
+
+#[test]
+fn a_conditional_counts_a_forward_jump_only_on_the_path_that_takes_it() {
+    let mut lua = new_lua();
+    let function = load(
+        &mut lua,
+        proto(
+            vec![
+                abc(OP_TEST, 0, 0, 1),
+                asbx(OP_JMP, 0, 3),
+                abx(OP_LOADK, 1, 0),
+                abc(OP_MOVE, 0, 1, 0),
+                returned(0, 1),
+                returned(0, 1),
+            ],
+            vec![number(7.0)],
+            2,
+            1,
+        ),
+    );
+    lua.pin(function);
+    for (input, result, count) in [(true, Value::Bool(true), 3), (false, Value::Number(7.0), 4)] {
+        let before = lua.instructions();
+        assert_eq!(lua.call(function, &[Value::Bool(input)]).unwrap(), [result]);
+        assert_eq!(lua.instructions() - before, count);
+    }
+}

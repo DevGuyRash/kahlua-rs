@@ -1,32 +1,32 @@
 use crate::{
-    Ctx, Error, Lua, NativeFn, Ret, Value,
+    Ctx, Error, Lua, Ret, Value,
     java::{self, class},
     vm::{Name, NativeCode},
 };
 
 pub fn register(lua: &mut Lua) -> Result<(), Error> {
-    let functions: &[(&str, NativeFn)] = &[
-        ("print", print),
-        ("select", select),
-        ("type", type_of),
-        ("tostring", tostring),
-        ("tonumber", tonumber),
-        ("getmetatable", getmetatable),
-        ("setmetatable", setmetatable),
-        ("error", error),
-        ("unpack", unpack),
-        ("setfenv", setfenv),
-        ("getfenv", getfenv),
-        ("rawequal", rawequal),
-        ("rawset", rawset),
-        ("rawget", rawget),
-        ("collectgarbage", collectgarbage),
-        ("debugstacktrace", debugstacktrace),
-        ("bytecodeloader", bytecodeloader),
+    let functions = [
+        ("print", NativeCode::Host(print)),
+        ("select", NativeCode::Select),
+        ("type", NativeCode::Host(type_of)),
+        ("tostring", NativeCode::Host(tostring)),
+        ("tonumber", NativeCode::Host(tonumber)),
+        ("getmetatable", NativeCode::Host(getmetatable)),
+        ("setmetatable", NativeCode::Host(setmetatable)),
+        ("error", NativeCode::Host(error)),
+        ("unpack", NativeCode::Host(unpack)),
+        ("setfenv", NativeCode::Host(setfenv)),
+        ("getfenv", NativeCode::Host(getfenv)),
+        ("rawequal", NativeCode::Host(rawequal)),
+        ("rawset", NativeCode::Host(rawset)),
+        ("rawget", NativeCode::Host(rawget)),
+        ("collectgarbage", NativeCode::Host(collectgarbage)),
+        ("debugstacktrace", NativeCode::Host(debugstacktrace)),
+        ("bytecodeloader", NativeCode::Host(bytecodeloader)),
     ];
     lua.register_code(lua.globals(), "pcall", "pcall", NativeCode::ProtectedCall)?;
-    for &(name, function) in functions {
-        lua.register(name, function)?;
+    for (name, code) in functions {
+        lua.register_code(lua.globals(), name, name, code)?;
     }
     Ok(())
 }
@@ -60,7 +60,7 @@ fn print(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     Ok(Ret::Values(0))
 }
 
-fn select(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+pub(crate) fn select(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     require_count(ctx, 1)?;
     let arg = ctx.arg(1);
     let is_count = match arg {
@@ -72,13 +72,18 @@ fn select(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     }
     // `BaseLib.select` hands `rawTonumber(arg1)` straight to `fromDouble`, so anything that is not a number
     // and not a numeric string is a null there.
-    let index = ctx.opt_number(1).ok_or_else(java::from_double_null)? as i32;
-    let n = ctx.nargs() as i32;
-    Ok(Ret::Values(if (1..n).contains(&index) {
+    let index = ctx.opt_number(1).ok_or_else(java::from_double_null)?;
+    Ok(Ret::Values(select_suffix(index, ctx.nargs())))
+}
+
+pub(crate) fn select_suffix(index: f64, nargs: usize) -> usize {
+    let index = index as i32;
+    let n = nargs as i32;
+    if (1..n).contains(&index) {
         (n - index) as usize
     } else {
         0
-    }))
+    }
 }
 
 fn type_of(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {

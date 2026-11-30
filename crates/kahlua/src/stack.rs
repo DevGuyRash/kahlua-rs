@@ -4,13 +4,13 @@
 /// calls (`Ctx::call`, and a metamethod a native invokes) recurse on the Rust stack, bounded by the
 /// native call depth limit of 200.
 ///
-/// `tests/stack.rs` measures what one level of the deepest native-to-Lua path costs, on x86-64
-/// Linux: 1671 bytes in the release profile (334 KiB at the limit), 2356 at `opt-level = 1` (471
-/// KiB), and 7546 with no optimisation (1.44 MiB). So a debug build at the full depth already needs
-/// more than the megabyte a Windows main thread has, and a heavier native than that one costs more.
-/// A Rust stack overflow aborts the process instead of raising the catchable Lua error, so this
-/// leaves a wide margin rather than a tight one. Thread stacks commit only the pages they touch, so
-/// the unused part costs nothing.
+/// `tests/stack.rs` measures the space used by a native call chain on the current target and
+/// build profile. Run it with `--nocapture` to see the depth and bytes used. The test checks
+/// that four such chains fit in this stack, leaving room for larger native callback frames.
+///
+/// Hosts can use [`run_on_large_stack`] to provide that space on threads with a small default
+/// stack. A Rust stack overflow aborts the process before Lua can report its depth limit.
+/// Thread stacks commit pages as they are touched.
 pub const LARGE_STACK: usize = 64 << 20;
 
 /// Runs `f` on a thread with [`LARGE_STACK`] bytes of Rust stack.

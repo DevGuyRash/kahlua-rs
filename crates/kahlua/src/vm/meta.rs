@@ -158,15 +158,6 @@ impl Vm {
         self.start_call(fun, Args::Slice(&args), to, CallStyle::Direct)
     }
 
-    /// Unary minus, as the state's dialect answers it: a dialect whose negation of zero is positive
-    /// (`Dialect::negation_of_zero_is_positive`) answers `0.0` where Java answers `-0.0`.
-    pub(crate) fn negate(&self, number: f64) -> f64 {
-        if self.dialect.negation_of_zero_is_positive && number == 0.0 {
-            return 0.0;
-        }
-        -number
-    }
-
     pub(crate) fn raw_number(&self, value: Value) -> Option<f64> {
         match value {
             Value::Number(n) => Some(n),
@@ -235,14 +226,19 @@ impl Vm {
         Ok(Flow::Frame)
     }
 
+    pub(super) fn compare_numbers(opcode: u32, lhs: f64, rhs: f64) -> bool {
+        match opcode {
+            OP_EQ => lhs == rhs,
+            OP_LT => lhs < rhs,
+            OP_LE => lhs <= rhs,
+            _ => unreachable!(),
+        }
+    }
+
     /// The comparison when no metamethod is needed, or `None` when one is.
     pub(super) fn raw_compare(&self, opcode: u32, lhs: Value, rhs: Value) -> Option<bool> {
         match (lhs, rhs) {
-            (Value::Number(x), Value::Number(y)) => Some(match opcode {
-                OP_EQ => x == y,
-                OP_LT => x < y,
-                _ => x <= y,
-            }),
+            (Value::Number(x), Value::Number(y)) => Some(Self::compare_numbers(opcode, x, y)),
             (Value::Str(x), Value::Str(y)) => Some(if opcode == OP_EQ {
                 x == y
             } else {

@@ -36,6 +36,17 @@ pub struct Dialect {
     pub coroutine_error_halts: bool,
 }
 
+impl Dialect {
+    /// Unary minus, as the state's dialect answers it: a dialect whose negation of zero is positive
+    /// (`Dialect::negation_of_zero_is_positive`) answers `0.0` where Java answers `-0.0`.
+    pub(crate) fn negate(self, number: f64) -> f64 {
+        if self.negation_of_zero_is_positive && number == 0.0 {
+            return 0.0;
+        }
+        -number
+    }
+}
+
 impl Lua {
     /// The behaviours this state answers with.
     pub fn dialect(&self) -> Dialect {

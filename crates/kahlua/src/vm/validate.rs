@@ -36,7 +36,7 @@ impl Vm {
             let (current, _) = pending.pop().unwrap();
             validate(current)?;
             let root = pending.is_empty();
-            let constants: std::sync::Arc<[Value]> = current
+            let constants = current
                 .constants
                 .iter()
                 .map(|constant| {
@@ -47,12 +47,16 @@ impl Vm {
                         Constant::String(units) => Value::Str(self.heap.intern_units(units)?),
                     })
                 })
-                .collect::<Result<Box<[_]>, Error>>()?
-                .into();
+                .collect::<Result<Box<[_]>, Error>>()?;
             let loaded = LoadedProto {
                 source: name.clone().unwrap_or_else(|| current.source.clone()),
                 code: current.code.clone().into(),
                 constants,
+                numeric_plans: if self.heap.limit.is_none() {
+                    super::numeric::compile(current)
+                } else {
+                    Box::default()
+                },
                 children: current
                     .protos
                     .iter()

@@ -31,6 +31,15 @@ struct Key {
 }
 
 impl Key {
+    fn array_slot(self) -> Option<usize> {
+        if self.tag != 2 {
+            return None;
+        }
+        let number = f64::from_bits(self.bits);
+        let index = number as i32;
+        (index > 0 && f64::from(index) == number).then(|| index as usize - 1)
+    }
+
     fn new(value: Value) -> Option<Self> {
         let (tag, bits) = match value {
             Value::Nil => return None,
@@ -229,14 +238,60 @@ impl Table {
         self.array.is_some()
     }
 
+    /// A sequential integer key already has an index in the insertion-ordered entries. Only
+    /// keys stored elsewhere need a hash entry. Reinserted keys can occur in either location.
+    fn position(&self, key: Key) -> Option<usize> {
+        if let Some(at) = key.array_slot() {
+            if let Some(Some((Value::Number(stored), _))) = self.entries.get(at).map(|entry| entry.pair) {
+                if stored.to_bits() == key.bits {
+                    return Some(at);
+                }
+            }
+        }
+        self.positions.get(&key).copied()
+    }
+
     pub fn rawget(&self, key: Value) -> Value {
         if let Some(array) = &self.array {
             return array.rawget(key);
         }
         Key::new(key)
-            .and_then(|key| self.positions.get(&key))
-            .and_then(|&i| self.entries[i].pair)
+            .and_then(|key| self.position(key))
+            .and_then(|i| self.entries[i].pair)
             .map_or(Value::Nil, |(_, value)| value)
+    }
+
+    /// Tables built by the same constructor tend to put a field at the same insertion position.
+    /// The hint carries only an offset. Checking the live key works across tables, compaction,
+    /// and reuse of arena slots without invalidation or keeping heap objects alive.
+    #[inline]
+    pub(crate) fn field(&self, key: crate::StrRef, hint: &mut usize) -> Value {
+        if let Some(Some((Value::Str(stored), value))) = self.entries.get(*hint).map(|entry| entry.pair) {
+            if stored == key {
+                return value;
+            }
+        }
+        let key = Key {
+            tag: 3,
+            bits: u64::from(key.index),
+        };
+        if let Some(&at) = self.positions.get(&key) {
+            *hint = at;
+            return self.entries[at].pair.unwrap().1;
+        }
+        Value::Nil
+    }
+
+    /// An existing field can be overwritten without indexing the table again, charging an
+    /// allocation, or consulting __newindex. The caller uses the normal assignment for a miss.
+    pub(crate) fn replace_at(&mut self, at: usize, key: Value, value: Value) -> bool {
+        if let Some(Some((stored, held))) = self.entries.get_mut(at).map(|entry| entry.pair.as_mut()) {
+            if *stored == key {
+                *held = value;
+                return true;
+            }
+        }
+        false
     }
 
     /// Where a key sits now, found once and handed to [`Self::insertion_cost`] and
@@ -246,7 +301,7 @@ impl Table {
         let key = Key::new(key);
         let at = match (&self.array, key) {
             (Some(_), _) | (_, None) => None,
-            (None, Some(key)) => self.positions.get(&key).copied(),
+            (None, Some(key)) => self.position(key),
         };
         Place { key, at }
     }
@@ -272,13 +327,19 @@ impl Table {
         };
         if value.is_nil() {
             if let Some(i) = place.at {
-                self.positions.remove(&index_key);
+                if index_key.array_slot() != Some(i) {
+                    self.positions.remove(&index_key);
+                }
                 self.entries[i].pair = None;
                 self.tombstones += 1;
-                if self.tombstones > self.positions.len() {
+                if self.tombstones > self.entries.len() - self.tombstones {
                     self.entries.retain(|entry| entry.pair.is_some());
+                    self.positions.clear();
                     for (i, (key, _)) in self.entries.iter().filter_map(|entry| entry.pair).enumerate() {
-                        *self.positions.get_mut(&Key::new(key).unwrap()).unwrap() = i;
+                        let key = Key::new(key).unwrap();
+                        if key.array_slot() != Some(i) {
+                            self.positions.insert(key, i);
+                        }
                     }
                     self.tombstones = 0;
                     self.version += 1;
@@ -288,7 +349,9 @@ impl Table {
             self.entries[i].pair = Some((key, value));
         } else {
             self.serial += 1;
-            self.positions.insert(index_key, self.entries.len());
+            if index_key.array_slot() != Some(self.entries.len()) {
+                self.positions.insert(index_key, self.entries.len());
+            }
             self.entries.push(Entry {
                 serial: self.serial,
                 pair: Some((key, value)),
@@ -300,7 +363,12 @@ impl Table {
     pub(crate) fn allocation_size(&self) -> usize {
         match &self.array {
             Some(array) => array.allocation_size(),
-            None => self.entries.len() * size_of::<Entry>() + self.positions.len() * size_of::<(Key, usize)>(),
+            // Compaction can move a key off its natural index. Reserve its indexing charge at
+            // insertion so removing a key can never require a new memory-limit check.
+            None => {
+                self.entries.len() * size_of::<Entry>()
+                    + (self.entries.len() - self.tombstones) * size_of::<(Key, usize)>()
+            }
         }
     }
 
@@ -322,7 +390,7 @@ impl Table {
     pub fn is_empty(&self) -> bool {
         match &self.array {
             Some(array) => array.len == 0,
-            None => self.positions.is_empty(),
+            None => self.entries.len() == self.tombstones,
         }
     }
 
@@ -331,7 +399,10 @@ impl Table {
         if let Some(array) = &self.array {
             return array.len;
         }
-        let (mut low, mut high) = (0, 2 * self.positions.len());
+        if self.positions.is_empty() && self.tombstones == 0 {
+            return self.entries.len();
+        }
+        let (mut low, mut high) = (0, 2 * (self.entries.len() - self.tombstones));
         while low < high {
             let middle = low + (high - low).div_ceil(2);
             if self.rawget(Value::Number(middle as f64)).is_nil() {

@@ -1,6 +1,7 @@
 mod context;
 mod execute;
 mod meta;
+mod numeric;
 mod validate;
 
 use std::{
@@ -28,6 +29,8 @@ pub enum Ret {
 #[derive(Clone, Copy)]
 pub(crate) enum NativeCode {
     Host(NativeFn),
+    Select,
+    UnaryMath { name: &'static str, eval: fn(f64) -> f64 },
     ProtectedCall,
     Resume,
 }
@@ -46,10 +49,9 @@ impl NativeClosure {
 
 pub(crate) struct LoadedProto {
     pub source: Arc<str>,
-    /// Shared so the interpreter loop can hold the code and constants of the frame it is running
-    /// without borrowing the heap for the whole frame.
-    pub code: Arc<[u32]>,
-    pub constants: Arc<[Value]>,
+    pub code: Box<[u32]>,
+    pub constants: Box<[Value]>,
+    numeric_plans: Box<[numeric::NumericPlan]>,
     pub children: Box<[ProtoRef]>,
     pub lines: Box<[u32]>,
     pub params: usize,
@@ -63,6 +65,12 @@ impl LoadedProto {
         self.source.len()
             + size_of_val(&*self.code)
             + size_of_val(&*self.constants)
+            + size_of_val(&*self.numeric_plans)
+            + self
+                .numeric_plans
+                .iter()
+                .map(numeric::NumericPlan::bytes)
+                .sum::<usize>()
             + size_of_val(&*self.children)
             + size_of_val(&*self.lines)
     }
@@ -185,6 +193,7 @@ const MAX_NATIVE_DEPTH: usize = 200;
 
 pub(crate) struct Vm {
     pub heap: Heap,
+    pub field_slots: Box<[usize; 1024]>,
     pub globals: TableRef,
     pub registry: TableRef,
     pub metatables: [Option<TableRef>; 8],
@@ -253,7 +262,8 @@ impl Vm {
         if len + slack > self.max_stack {
             return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
         }
-        self.heap.charge(len.saturating_sub(old_len) * size_of::<Value>())?;
+        self.heap
+            .charge_stack(len.saturating_sub(old_len) * size_of::<Value>())?;
         self.heap.bytes -= old_len.saturating_sub(len) * size_of::<Value>();
         self.active_mut().stack.resize(len, Value::Nil);
         Ok(())

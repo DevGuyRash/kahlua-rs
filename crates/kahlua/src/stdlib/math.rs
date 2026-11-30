@@ -12,7 +12,7 @@
 use kahlua_java::{fmod as kahlua_fmod, frexp as kahlua_frexp, ldexp as kahlua_ldexp, modf as kahlua_modf, strict};
 
 use super::base::require_count;
-use crate::{Ctx, Error, Lua, NativeFn, Ret, Value};
+use crate::{Ctx, Error, Lua, Ret, Value, vm::NativeCode};
 
 pub fn register(lua: &mut Lua) -> Result<(), Error> {
     let table = lua.heap_mut().new_table()?;
@@ -21,34 +21,35 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
         lua.heap_mut().rawset(table, key, Value::Number(value))?;
     }
     // MathLib.java:36-61 names them in this order, and registers them in it.
-    let functions: &[(&str, &str, NativeFn)] = &[
-        ("abs", "math.abs", abs),
-        ("acos", "math.acos", acos),
-        ("asin", "math.asin", asin),
-        ("atan", "math.atan", atan),
-        ("atan2", "math.atan2", atan2),
-        ("ceil", "math.ceil", ceil),
-        ("cos", "math.cos", cos),
-        ("cosh", "math.cosh", cosh),
-        ("deg", "math.deg", deg),
-        ("exp", "math.exp", exp),
-        ("floor", "math.floor", floor),
-        ("fmod", "math.fmod", fmod),
-        ("frexp", "math.frexp", frexp),
-        ("ldexp", "math.ldexp", ldexp),
-        ("log", "math.log", log),
-        ("log10", "math.log10", log10),
-        ("modf", "math.modf", modf),
-        ("pow", "math.pow", pow),
-        ("rad", "math.rad", rad),
-        ("sin", "math.sin", sin),
-        ("sinh", "math.sinh", sinh),
-        ("sqrt", "math.sqrt", sqrt),
-        ("tan", "math.tan", tan),
-        ("tanh", "math.tanh", tanh),
+    let unary = |name, eval| (name, NativeCode::UnaryMath { name, eval });
+    let functions = [
+        unary("abs", strict::abs),
+        unary("acos", strict::acos),
+        unary("asin", strict::asin),
+        unary("atan", strict::atan),
+        ("atan2", NativeCode::Host(atan2)),
+        unary("ceil", strict::ceil),
+        unary("cos", strict::cos),
+        unary("cosh", strict::cosh),
+        unary("deg", strict::to_degrees),
+        unary("exp", strict::exp),
+        unary("floor", strict::floor),
+        ("fmod", NativeCode::Host(fmod)),
+        ("frexp", NativeCode::Host(frexp)),
+        ("ldexp", NativeCode::Host(ldexp)),
+        unary("log", strict::log),
+        unary("log10", strict::log10),
+        ("modf", NativeCode::Host(modf)),
+        ("pow", NativeCode::Host(pow)),
+        unary("rad", strict::to_radians),
+        unary("sin", strict::sin),
+        unary("sinh", strict::sinh),
+        unary("sqrt", strict::sqrt),
+        unary("tan", strict::tan),
+        unary("tanh", strict::tanh),
     ];
-    for &(key, name, function) in functions {
-        lua.register_in(table, key, name, function)?;
+    for (key, code) in functions {
+        lua.register_code(table, key, &format!("math.{key}"), code)?;
     }
     lua.set_global("math", Value::Table(table))
 }
@@ -76,34 +77,9 @@ fn pair(ctx: &mut Ctx<'_>, first: f64, second: f64) -> Result<Ret, Error> {
     Ok(Ret::Values(2))
 }
 
-macro_rules! unary {
-    ($($rust:ident => $lua:literal, $call:path;)*) => {
-        $(fn $rust(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
-            let x = one(ctx, $lua)?;
-            number(ctx, $call(x))
-        })*
-    };
-}
-
-unary! {
-    abs => "abs", strict::abs;
-    acos => "acos", strict::acos;
-    asin => "asin", strict::asin;
-    atan => "atan", strict::atan;
-    ceil => "ceil", strict::ceil;
-    cos => "cos", strict::cos;
-    cosh => "cosh", strict::cosh;
-    deg => "deg", strict::to_degrees;
-    exp => "exp", strict::exp;
-    floor => "floor", strict::floor;
-    log => "log", strict::log;
-    log10 => "log10", strict::log10;
-    rad => "rad", strict::to_radians;
-    sin => "sin", strict::sin;
-    sinh => "sinh", strict::sinh;
-    sqrt => "sqrt", strict::sqrt;
-    tan => "tan", strict::tan;
-    tanh => "tanh", strict::tanh;
+pub(crate) fn unary(ctx: &mut Ctx<'_>, name: &str, eval: fn(f64) -> f64) -> Result<Ret, Error> {
+    let x = one(ctx, name)?;
+    number(ctx, eval(x))
 }
 
 fn atan2(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {

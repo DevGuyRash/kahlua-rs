@@ -46,7 +46,7 @@ impl Ctx<'_> {
         if len + 1 + slack > self.vm.max_stack {
             return Err(Error::of(crate::ErrorKind::StackOverflow, "Stack overflow"));
         }
-        self.vm.heap.charge(size_of::<Value>())?;
+        self.vm.heap.charge_stack(size_of::<Value>())?;
         self.vm
             .heap
             .coroutines

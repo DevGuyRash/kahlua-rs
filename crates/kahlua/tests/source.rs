@@ -2,8 +2,14 @@
 
 use kahlua::{Lua, Value};
 
-fn run(source: &str) -> Vec<Value> {
+fn source_lua() -> Lua {
     let mut lua = Lua::new_bare();
+    lua.gc_stress(std::env::var_os("KAHLUA_GC_STRESS").is_some());
+    lua
+}
+
+fn run(source: &str) -> Vec<Value> {
+    let mut lua = source_lua();
     let chunk = lua.load(source, "test").expect("compiles");
     lua.call(chunk, &[]).expect("runs")
 }
@@ -41,7 +47,7 @@ fn loadstring_compiles_in_the_callers_environment() {
 
 #[test]
 fn a_syntax_error_is_reported_by_load() {
-    let mut lua = Lua::new_bare();
+    let mut lua = source_lua();
     let error = lua.load("x = = 1", "bad").unwrap_err();
     assert!(error.to_string().contains("bad"), "{error}");
     // The compiler already found the position, so the error carries it rather than only naming it in
@@ -89,7 +95,7 @@ fn negating_nil_or_a_boolean_reads_a_register_the_frame_does_not_have() {
     // KahluaThread.java:339 reads that B as a plain register, which lands past the frame in Java's
     // object stack and reads as null, so rawTonumber gives null, there is no __unm, and the call of
     // a null metamethod raises. KahluaThread.java:123 is the wording.
-    let mut lua = Lua::new_bare();
+    let mut lua = source_lua();
     for source in ["return -nil", "return -true", "return -false"] {
         let chunk = lua.load(source, "test").expect("compiles and loads");
         lua.pin(chunk);
@@ -170,7 +176,7 @@ fn an_array_and_a_table_print_as_their_java_classes_do() {
 fn the_interrupt_stops_a_native_loop_over_a_huge_range() {
     // table.insert at a position far below the border shifts about 2^31 entries in Kahlua, with no Lua
     // instruction in between; the host's interrupt must still stop it.
-    let mut lua = Lua::new_bare();
+    let mut lua = source_lua();
     let flag = lua.interrupt_handle();
     let raiser = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -182,4 +188,151 @@ fn the_interrupt_stops_a_native_loop_over_a_huge_range() {
     let error = lua.call(chunk, &[]).expect_err("interrupted");
     raiser.join().unwrap();
     assert_eq!(error.kind, kahlua::ErrorKind::Interrupt, "{error}");
+}
+
+#[test]
+fn field_reads_and_writes_follow_the_key_across_layouts_and_compaction() {
+    let values = run(r#"
+        local a = { x = 1, y = 2 }
+        local b = { y = 3, x = 4 }
+        local function bump(t) t.x = t.x + 10 end
+        bump(a)
+        bump(b)
+        a.x, a.y = nil, nil
+        setmetatable(a, { __index = b, __newindex = function(t, k, v) rawset(t, k, v + 1) end })
+        bump(a)
+        return a.x, b.x, b.y
+    "#);
+    assert_eq!(values, [Value::Number(25.0), Value::Number(14.0), Value::Number(3.0)]);
+}
+
+#[test]
+fn selected_results_follow_the_callable_and_the_requested_result_count() {
+    let values = run(r##"
+        local pick, root = select, math.sqrt
+        select = function() return 22 end
+        local function f(...)
+            local x = pick(2, ...)
+            local a, b = pick(2, ...)
+            local n = pick("#suffix", ...)
+            local missing = pick(99, ...)
+            local y = root("81")
+            return x, a, b, n, missing, y, select(2, ...)
+        end
+        return f(4, 9, 16)
+    "##);
+    assert_eq!(
+        values,
+        [
+            Value::Number(9.0),
+            Value::Number(9.0),
+            Value::Number(16.0),
+            Value::Number(3.0),
+            Value::Nil,
+            Value::Number(9.0),
+            Value::Number(22.0)
+        ]
+    );
+}
+
+#[test]
+fn numeric_calls_preserve_results_and_bytecode_counts_across_binding_changes() {
+    let script = r##"
+        local pick = select
+        local root = math.sqrt
+        local function greatest(best, ...)
+            for i = 1, pick("#", ...) do
+                local v = pick(i, ...)
+                if best < v then best = v end
+            end
+            return best
+        end
+        local function distance(x, y) return root(x*x + y*y) end
+        local function arithmetic(x, y)
+            if x <= y then return -x else return (x-y)^2 end
+        end
+        local x, y = ...
+        local a = greatest(x, y, 6)
+        local b = distance(3, 4)
+        local c = arithmetic(x, y)
+        pick = function() return 0 end
+        root = function(v) return v + 1 end
+        local d = greatest(2, 9, 12)
+        local e = distance(3, 4)
+        return a, b, c, d, e
+    "##;
+    for (x, y, greatest, arithmetic) in [
+        (8.0, -3.0, 8.0, 121.0),
+        (-0.0, 0.0, 6.0, 0.0),
+        (0.0, -0.0, 6.0, -0.0),
+        (f64::NEG_INFINITY, 1.0, 6.0, f64::INFINITY),
+    ] {
+        let run = |limited| {
+            let mut lua = source_lua();
+            let chunk = lua.load(script, "numeric calls").unwrap();
+            if limited {
+                lua.set_instruction_limit(u64::MAX);
+            }
+            let start = lua.instructions();
+            let values = lua.call(chunk, &[Value::Number(x), Value::Number(y)]).unwrap();
+            let bits: Vec<_> = values
+                .iter()
+                .map(|value| match value {
+                    Value::Number(n) => n.to_bits(),
+                    other => panic!("expected a number, got {other:?}"),
+                })
+                .collect();
+            (bits, lua.instructions() - start)
+        };
+        let direct = run(false);
+        // A finite instruction budget runs the original bytecode, including both select calls.
+        assert_eq!(direct, run(true));
+        assert_eq!(direct.0, [greatest, 5.0, arithmetic, 2.0, 26.0].map(f64::to_bits));
+    }
+}
+
+#[test]
+fn numeric_calls_observe_environment_lookups_and_replacements() {
+    let values = run(r#"
+        local lookups = 0
+        local function magnitude(x) return root(x*x) end
+        local env = setmetatable({}, { __index = function(_, key)
+            if key == "root" then
+                lookups = lookups + 1
+                return math.sqrt
+            end
+        end })
+        setfenv(magnitude, env)
+        local first = magnitude(-4)
+        env.root = math.abs
+        local second = magnitude(-3)
+        env.root = nil
+        local third = magnitude(-5)
+        return first, second, third, lookups
+    "#);
+    assert_eq!(values, [4.0, 9.0, 5.0, 2.0].map(Value::Number));
+}
+
+#[test]
+fn a_numeric_call_respects_the_frame_needed_by_its_native_callee() {
+    let mut lua = source_lua();
+    let script = lua
+        .load(
+            r#"
+        local root = math.sqrt
+        local function magnitude(x) return root(x*x) end
+        local result = magnitude(-4)
+        return result
+    "#,
+            "frame limit",
+        )
+        .unwrap();
+    lua.pin(script);
+    lua.set_call_limits(2, 1000);
+    assert_eq!(
+        lua.call(script, &[]).unwrap_err().kind,
+        kahlua::ErrorKind::StackOverflow
+    );
+    lua.set_call_limits(3, 1000);
+    assert_eq!(lua.call(script, &[]).unwrap(), [Value::Number(4.0)]);
 }

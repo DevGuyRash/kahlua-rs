@@ -209,6 +209,18 @@ impl Heap {
         Ok(())
     }
 
+    /// Popped registers and frames are reclaimed immediately, and the coroutine reuses their
+    /// backing storage. Count them against the live byte limit, but only use this traffic to
+    /// schedule a tracing collection when a limit requires the original collection schedule.
+    pub(crate) fn charge_stack(&mut self, bytes: usize) -> Result<(), Error> {
+        if self.limit.is_some() {
+            self.charge(bytes)
+        } else {
+            self.bytes = self.bytes.checked_add(bytes).ok_or_else(out_of_memory)?;
+            Ok(())
+        }
+    }
+
     /// Gives back a charge taken for a temporary buffer that has now been freed.
     ///
     /// A buffer whose size comes from Lua input is charged before it is built, so that a memory

@@ -64,6 +64,7 @@ impl Lua {
             .expect("new heap has no memory limit");
         let mut lua = Self {
             vm: Vm {
+                field_slots: Box::new([0; 1024]),
                 heap,
                 globals,
                 registry,
