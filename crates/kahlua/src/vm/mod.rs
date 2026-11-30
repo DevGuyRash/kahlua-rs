@@ -117,6 +117,16 @@ pub(crate) struct Frame {
     kind: FrameKind,
     can_yield: bool,
     return_to: ReturnTo,
+    /// How many slots Kahlua's `Coroutine.objectStack` holds below this frame's registers that this
+    /// port's stack does not, so that `Coroutine.getTop()` is this stack's length plus `slack`.
+    /// Kahlua keeps every frame's own function value on the stack, at `returnBase`, where this port
+    /// keeps it in the frame; and a vararg frame keeps all of its arguments below `localBase`
+    /// (`LuaCallFrame.init`) where this port keeps only the ones past the parameters. The stack
+    /// limit `Coroutine.ensureStacksize` enforces counts those slots, so every check adds them.
+    slack: usize,
+    /// The same count for the slot the frame's arguments start at, which is where a callee of this
+    /// frame begins counting: a tail call hands its callee this frame's own `returnBase`.
+    shift: usize,
 }
 
 pub(crate) struct Coroutine {
@@ -190,6 +200,8 @@ pub(crate) struct Vm {
     pub max_frames: usize,
     pub max_stack: usize,
     pub(crate) remaining: u64,
+    /// Every VM instruction this state has run, across calls.
+    pub(crate) instructions: u64,
     pub(crate) native_depth: usize,
     /// The arguments of the native-to-Lua calls now in flight. `push_call` keeps only the parameters
     /// the callee declares and truncates the rest, so without this root an argument a callee does
@@ -225,7 +237,7 @@ impl Vm {
     }
 
     fn stack_resize(&mut self, len: usize) -> Result<(), Error> {
-        if len > self.max_stack {
+        if len + self.slack() > self.max_stack {
             return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
         }
         let old_len = self.active().stack.len();
@@ -233,6 +245,12 @@ impl Vm {
         self.heap.bytes -= old_len.saturating_sub(len) * size_of::<Value>();
         self.active_mut().stack.resize(len, Value::Nil);
         Ok(())
+    }
+
+    /// What `Coroutine.getTop()` would read beyond this stack's length: the running frame's
+    /// [`Frame::slack`], or nothing between frames, where Kahlua's stack is empty too.
+    fn slack(&self) -> usize {
+        self.active().frames.last().map_or(0, |frame| frame.slack)
     }
 
     fn stack_truncate(&mut self, len: usize) {

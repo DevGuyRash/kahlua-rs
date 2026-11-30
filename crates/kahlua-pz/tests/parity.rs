@@ -218,7 +218,7 @@ fn run_probe(mut lua: Lua, probe: &str) -> Vec<String> {
     let name = format!("{probe}.lua");
     let outcome = lua.load(&source, &name).and_then(|chunk| lua.call(chunk, &[]));
     if let Err(error) = outcome {
-        let message = error.message().unwrap_or("nil").to_owned();
+        let message = error.message.as_deref().unwrap_or("nil").to_owned();
         let text = if error.traceback.is_empty() {
             format!("REFERENCE ERROR {message}")
         } else {

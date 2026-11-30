@@ -57,8 +57,16 @@ public final class CompilerOracle {
         }
     }
 
+    /**
+     * The chunk as every Kahlua runner feeds it: the file read as UTF-8 text, and that text's own bytes read
+     * back as UTF-8, which is what {@code LuaCompiler.loadstring} does ({@code source.getBytes("UTF-8")} into an
+     * {@code InputStreamReader}). The lexer cuts each char it reads to a byte, so a non-ASCII character written
+     * into a literal does not survive the round trip, and this oracle must take that path to show it.
+     */
     private static Prototype compile(byte[] bytes, String name) throws Exception {
-        Reader r = new InputStreamReader(new ByteArrayInputStream(bytes), StandardCharsets.ISO_8859_1);
+        String source = new String(bytes, StandardCharsets.UTF_8);
+        Reader r = new InputStreamReader(new ByteArrayInputStream(source.getBytes(StandardCharsets.UTF_8)),
+                StandardCharsets.UTF_8);
         int first = r.read();
         return LexState.compile(first, r, name, null);
     }

@@ -58,8 +58,13 @@ impl Args<'_> {
 
 impl Vm {
     pub(crate) fn call(&mut self, fun: Value, args: &[Value]) -> Result<Vec<Value>, Error> {
-        self.remaining = self.instruction_limit.unwrap_or(u64::MAX);
-        self.call_boundary(fun, args)
+        // The budget is what the interpreter loop counts down, so what it spent is the difference.
+        // Keeping the running total out of the loop costs the count nothing per instruction.
+        let budget = self.instruction_limit.unwrap_or(u64::MAX);
+        self.remaining = budget;
+        let result = self.call_boundary(fun, args);
+        self.instructions = self.instructions.saturating_add(budget - self.remaining);
+        result
     }
 
     pub(super) fn call_boundary(&mut self, fun: Value, args: &[Value]) -> Result<Vec<Value>, Error> {
@@ -126,13 +131,13 @@ impl Vm {
                 Value::Nil => {
                     return Err(Error::runtime(format!(
                         "Object {} did not have __call metatable set",
-                        self.java_string(fun, false)
+                        self.heap.java_string(fun, false)
                     )));
                 }
                 meta => {
                     return Err(Error::runtime(format!(
                         "Tried to call a non-function: {}",
-                        self.java_string(meta, false)
+                        self.heap.java_string(meta, false)
                     )));
                 }
             },
@@ -148,8 +153,13 @@ impl Vm {
         mut to: ReturnTo,
     ) -> Result<(), Error> {
         let nargs = args.len() + usize::from(receiver.is_some());
-        let replacing = matches!(to, ReturnTo::Tail) && !function.is_native();
-        let previous = replacing.then(|| self.frame());
+        // A tail call hands the callee the caller's own area, whether the callee is Lua or native:
+        // `OP_TAILCALL` moves the function and its arguments down to `returnBase` and sets the top
+        // from there (KahluaThread.java:666–668). A Lua callee then goes on in the caller's frame; a
+        // native one gets a frame of its own, which `callJava` pushes and the tail call pops after.
+        let tail = matches!(to, ReturnTo::Tail);
+        let replacing = tail && !function.is_native();
+        let previous = tail.then(|| self.frame());
         let reuse = match to {
             ReturnTo::Registers { dest, .. } => Some(dest),
             ReturnTo::GenericFor { base, .. } => Some(base + 3),
@@ -164,20 +174,35 @@ impl Vm {
         } else {
             self.active().stack.len()
         };
-        let (kind, params, registers, extras) = if function.is_native() {
-            (FrameKind::Native, nargs, nargs, 0)
+        let (kind, params, registers, extras, below) = if function.is_native() {
+            (FrameKind::Native, nargs, nargs, 0, 0)
         } else {
             let proto = self.heap.protos.get(self.heap.closure(function).proto.into());
-            let extras = if proto.vararg {
-                nargs.saturating_sub(proto.params)
+            let (extras, below) = if proto.vararg {
+                // Kahlua leaves every argument below `localBase` and copies the parameters up
+                // (`LuaCallFrame.init`), so those copies are slots this port's stack does not hold.
+                let extras = nargs.saturating_sub(proto.params);
+                (extras, nargs - extras)
             } else {
-                0
+                (0, 0)
             };
-            (FrameKind::Lua, proto.params, proto.registers, extras)
+            (FrameKind::Lua, proto.params, proto.registers, extras, below)
         };
+        // Where Kahlua's stack holds this frame's arguments: one slot per frame above this port's,
+        // for the function value `returnBase` keeps. `pcall` is the one caller that spends no slot
+        // on it, since the function it calls is already its own first argument
+        // (`KahluaThread.pcall`: `oldBase = getTop() - nArguments - 1`).
+        let caller = self.active().frames.last().copied();
+        let caller_slack = caller.map_or(0, |frame| frame.slack);
+        let shift = match to {
+            ReturnTo::Tail => previous.map_or(1, |previous| previous.shift),
+            ReturnTo::Protected => (caller_slack + 1 + caller.map_or(0, |frame| frame.base)).saturating_sub(start),
+            _ => caller_slack + 1,
+        };
+        let slack = shift + below;
         let base = start + extras;
         let end = base + registers;
-        if end > self.max_stack || (!replacing && self.active().frames.len() >= self.max_frames) {
+        if end + slack > self.max_stack || (!replacing && self.active().frames.len() >= self.max_frames) {
             return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
         }
 
@@ -185,10 +210,12 @@ impl Vm {
         let growth = end.saturating_sub(old_len);
         self.heap
             .charge(growth * size_of::<Value>() + if replacing { 0 } else { size_of::<Frame>() })?;
-        if matches!(to, ReturnTo::Tail) {
+        if tail {
             self.close_upvalues(self.frame().base);
         }
-        if let Some(previous) = previous {
+        // Only a Lua callee takes over the frame, and with it where the caller was returning to; a
+        // native keeps `Tail`, so its return pops the caller's frame as well.
+        if let Some(previous) = previous.filter(|_| replacing) {
             to = previous.return_to;
         }
         let co = self.active_mut();
@@ -239,6 +266,8 @@ impl Vm {
             kind,
             can_yield,
             return_to: to,
+            slack,
+            shift,
         };
         if replacing {
             *co.frames.last_mut().unwrap() = frame;
@@ -536,7 +565,7 @@ impl Vm {
         if error.message.is_some() || matches!(error.value, Value::Str(_)) {
             return self.error_value(error);
         }
-        let message = self.java_string(error.value, true);
+        let message = self.heap.java_string(error.value, true);
         self.heap.intern(&message).map_or(self.oom, Value::Str)
     }
 
@@ -983,8 +1012,14 @@ impl Vm {
         }
     }
 
+    /// What `OP_FORPREP` and `OP_FORLOOP` raise for a loop value that is not a number: `KahluaUtil.fromDouble`
+    /// casts it to `Double` and reads it, so a nil is a null dereference and anything else a failed cast.
     fn for_number_error(&self, value: Value) -> Error {
-        self.cast_error(value, "java.lang.Double")
+        if value.is_nil() {
+            crate::java::from_double_null()
+        } else {
+            self.cast_error(value, crate::java::class::DOUBLE)
+        }
     }
 
     pub(crate) fn finalize_error(&mut self, error: &mut Error) {
@@ -996,7 +1031,7 @@ impl Vm {
             // renders it. `value` still holds what the script raised.
             error.message = Some(match error.value {
                 Value::Str(string) => self.heap.string(string).to_utf8_lossy(),
-                value => self.java_string(value, true),
+                value => self.heap.java_string(value, true),
             });
         } else if error.value == self.oom {
             error.message = Some(OUT_OF_MEMORY.to_owned());

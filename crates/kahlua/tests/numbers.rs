@@ -96,11 +96,13 @@ fn tonumber_follows_javas_grammar() {
     assert_eq!(eval(&mut lua, r#"tonumber("7fffffff", 16)"#), "2147483647");
     // Base 10 goes through Double.valueOf, whose digits are ASCII, so ARABIC-INDIC DIGIT ONE, TWO and THREE
     // are not a number there. Any other base goes through Integer.parseInt, which reads its digits with
-    // Character.digit and so knows them: the JDK gives 291 at base 16 and 1371 at base 36.
-    assert_eq!(eval(&mut lua, "tonumber(\"\u{661}\u{662}\u{663}\", 10)"), "nil");
-    assert_eq!(eval(&mut lua, "tonumber(\"\u{661}\u{662}\u{663}\")"), "nil");
-    assert_eq!(eval(&mut lua, "tonumber(\"\u{661}\u{662}\u{663}\", 16)"), "291");
-    assert_eq!(eval(&mut lua, "tonumber(\"\u{661}\u{662}\u{663}\", 36)"), "1371");
+    // Character.digit and so knows them: the JDK gives 291 at base 16 and 1371 at base 36. The three are built
+    // with string.char, because a literal's characters would be cut to bytes by the lexer, as Kahlua's cuts them.
+    let digits = "string.char(0x661, 0x662, 0x663)";
+    assert_eq!(eval(&mut lua, &format!("tonumber({digits}, 10)")), "nil");
+    assert_eq!(eval(&mut lua, &format!("tonumber({digits})")), "nil");
+    assert_eq!(eval(&mut lua, &format!("tonumber({digits}, 16)")), "291");
+    assert_eq!(eval(&mut lua, &format!("tonumber({digits}, 36)")), "1371");
     // string arithmetic coerces with the same rules
     assert_eq!(eval(&mut lua, r#""  2  " + 1"#), "3");
     assert_eq!(eval(&mut lua, r#""0x10" == 16"#), "false");

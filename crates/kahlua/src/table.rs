@@ -4,6 +4,20 @@ use std::mem::size_of;
 
 use crate::{TableRef, Value};
 
+/// Why a `rawset` was refused. The caller renders it, since Kahlua's wording quotes the key.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum BadSet {
+    /// A nil key. Kahlua's `ConcurrentHashMap` throws a `NullPointerException` here; an array
+    /// reports it as an invalid key, as every other non-number does.
+    NilKey,
+    /// `KahluaArray.rawset`: `KahluaUtil.fail("Invalid table key: " + key)`.
+    InvalidKey,
+    /// `KahluaArray.rawset`: `KahluaUtil.fail("Index out of range: " + index)`.
+    IndexOutOfRange(i32),
+    /// The array could not grow. Kahlua's `new Object[2 * index - 1]` throws here too.
+    OutOfMemory,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Key {
     Bool(bool),
@@ -69,6 +83,101 @@ struct Entry {
     pair: Option<(Value, Value)>,
 }
 
+/// Kahlua's `KahluaArray`: a table that holds only its `1..=len` indices, in a Java `Object[]`.
+/// `table.newarray` returns one.
+///
+/// Its length is the highest index ever assigned rather than a border, so a nil below the length is
+/// a hole the length keeps. Upstream recomputes the length lazily, on the next `len()`; this
+/// recomputes it in the one `rawset` that can shorten it, which is the same work and leaves no
+/// stale length for `rawset` and `rawget` to read.
+struct Array {
+    /// `t[i]` is `data[i - 1]`, with `Nil` for Java's null. Everything from `len` on is nil, since
+    /// only a non-nil value raises `len`.
+    data: Vec<Value>,
+    len: usize,
+}
+
+impl Array {
+    /// `new KahluaArray()` starts with sixteen slots.
+    fn new() -> Self {
+        Self {
+            data: vec![Value::Nil; 16],
+            len: 0,
+        }
+    }
+
+    /// `KahluaArray.getKeyIndex`: `Double.intValue()` of a number key, and -1 for anything else,
+    /// which is the value `rawset` reports as an invalid key. Rust's `as` conversion truncates
+    /// towards zero and clamps out-of-range values exactly as `Double.intValue` does.
+    fn key_index(key: Value) -> i32 {
+        match key {
+            Value::Number(number) => number as i32,
+            _ => -1,
+        }
+    }
+
+    /// The slots `2 * index - 1` long an array must be to hold `index`, or `None` when it already is.
+    fn growth(&self, key: Value, value: Value) -> Option<usize> {
+        let index = Self::key_index(key);
+        let index = (index >= 1 && !value.is_nil()).then_some(index as usize)?;
+        (index > self.data.len()).then(|| index.saturating_mul(2) - 1)
+    }
+
+    fn rawget(&self, key: Value) -> Value {
+        let index = Self::key_index(key);
+        if index < 1 || index as usize > self.len {
+            return Value::Nil;
+        }
+        self.data[index as usize - 1]
+    }
+
+    fn rawset(&mut self, key: Value, value: Value) -> Result<(), BadSet> {
+        let index = Self::key_index(key);
+        if index == -1 {
+            return Err(BadSet::InvalidKey);
+        }
+        if index <= 0 {
+            return Err(BadSet::IndexOutOfRange(index));
+        }
+        let index = index as usize;
+        if index >= self.len {
+            if value.is_nil() {
+                // Past the end there is nothing to clear; at the end, clearing it shortens the array
+                // to the highest index still holding a value.
+                if index == self.len {
+                    self.data[index - 1] = Value::Nil;
+                    self.len = self.data[..index - 1]
+                        .iter()
+                        .rposition(|held| !held.is_nil())
+                        .map_or(0, |at| at + 1);
+                }
+                return Ok(());
+            }
+            if let Some(slots) = self.growth(key, value) {
+                self.data
+                    .try_reserve(slots - self.data.len())
+                    .map_err(|_| BadSet::OutOfMemory)?;
+                self.data.resize(slots, Value::Nil);
+            }
+            self.len = index;
+        }
+        self.data[index - 1] = value;
+        Ok(())
+    }
+
+    fn entries(&self) -> impl Iterator<Item = (Value, Value)> + '_ {
+        self.data[..self.len]
+            .iter()
+            .enumerate()
+            .filter(|(_, held)| !held.is_nil())
+            .map(|(at, &held)| (Value::Number((at + 1) as f64), held))
+    }
+
+    fn allocation_size(&self) -> usize {
+        self.data.len() * size_of::<Value>()
+    }
+}
+
 /// An insertion-ordered cursor. The serial preserves its place if its last key is removed.
 #[derive(Clone, Debug, Default)]
 pub struct TableCursor {
@@ -84,19 +193,42 @@ pub struct Table {
     tombstones: usize,
     version: u64,
     serial: u64,
+    /// Kahlua's array-backed table, for the one `table.newarray` returns. Boxed, so a hash table
+    /// pays one pointer for it rather than the array's own fields.
+    array: Option<Box<Array>>,
     pub(crate) metatable: Option<TableRef>,
 }
 
 impl Table {
+    /// A `KahluaArray` rather than a `KahluaTableImpl`.
+    pub(crate) fn new_array() -> Self {
+        Self {
+            array: Some(Box::new(Array::new())),
+            ..Self::default()
+        }
+    }
+
+    pub fn is_array(&self) -> bool {
+        self.array.is_some()
+    }
+
     pub fn rawget(&self, key: Value) -> Value {
+        if let Some(array) = &self.array {
+            return array.rawget(key);
+        }
         Key::new(key)
             .and_then(|key| self.positions.get(&key))
             .and_then(|&i| self.entries[i].pair)
             .map_or(Value::Nil, |(_, value)| value)
     }
 
-    pub(crate) fn rawset(&mut self, key: Value, value: Value) {
-        let index_key = Key::new(key).expect("heap rejects nil keys");
+    pub(crate) fn rawset(&mut self, key: Value, value: Value) -> Result<(), BadSet> {
+        if let Some(array) = &mut self.array {
+            return array.rawset(key, value);
+        }
+        let Some(index_key) = Key::new(key) else {
+            return Err(BadSet::NilKey);
+        };
         if value.is_nil() {
             if let Some(i) = self.positions.remove(&index_key) {
                 self.entries[i].pair = None;
@@ -120,13 +252,24 @@ impl Table {
                 pair: Some((key, value)),
             });
         }
+        Ok(())
     }
 
     pub(crate) fn allocation_size(&self) -> usize {
-        self.entries.len() * size_of::<Entry>() + self.positions.len() * size_of::<(Key, usize)>()
+        match &self.array {
+            Some(array) => array.allocation_size(),
+            None => self.entries.len() * size_of::<Entry>() + self.positions.len() * size_of::<(Key, usize)>(),
+        }
     }
 
+    /// What [`Self::rawset`] is about to allocate, charged before it runs so a memory limit bounds
+    /// the table rather than the allocator.
     pub(crate) fn insertion_cost(&self, key: Value, value: Value) -> usize {
+        if let Some(array) = &self.array {
+            return array
+                .growth(key, value)
+                .map_or(0, |slots| (slots - array.data.len()) * size_of::<Value>());
+        }
         if !value.is_nil() && self.rawget(key).is_nil() {
             size_of::<Entry>() + size_of::<(Key, usize)>()
         } else {
@@ -135,10 +278,17 @@ impl Table {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.positions.is_empty()
+        match &self.array {
+            Some(array) => array.len == 0,
+            None => self.positions.is_empty(),
+        }
     }
 
+    /// `#t`: the array's own length, else `KahluaUtil.len`'s border search.
     pub fn len(&self) -> usize {
+        if let Some(array) = &self.array {
+            return array.len;
+        }
         let (mut low, mut high) = (0, 2 * self.positions.len());
         while low < high {
             let middle = low + (high - low).div_ceil(2);
@@ -158,11 +308,26 @@ impl Table {
         self.metatable
     }
 
+    /// Every live key and value. Exactly one of the two sources holds anything: an array table has
+    /// no hash entries, and a hash table has no array.
     pub fn entries(&self) -> impl Iterator<Item = (Value, Value)> + '_ {
-        self.entries.iter().filter_map(|entry| entry.pair)
+        let array = self.array.iter().flat_map(|array| array.entries());
+        array.chain(self.entries.iter().filter_map(|entry| entry.pair))
     }
 
     pub fn next(&self, cursor: &mut TableCursor) -> Option<(Value, Value)> {
+        if let Some(array) = &self.array {
+            // KahluaArray's iterator walks 1..len(), skipping the holes, and reads the length again
+            // at every step, so an array that grows while it runs carries on into the new entries.
+            while cursor.index < array.len {
+                cursor.index += 1;
+                let value = array.data[cursor.index - 1];
+                if !value.is_nil() {
+                    return Some((Value::Number(cursor.index as f64), value));
+                }
+            }
+            return None;
+        }
         if cursor.version != self.version {
             cursor.index = self.entries.partition_point(|entry| entry.serial <= cursor.serial);
             cursor.version = self.version;
@@ -190,11 +355,11 @@ mod tests {
     fn insertion_removal_and_reinsertion_order() {
         let mut table = Table::default();
         for key in [1, 3, 2] {
-            table.rawset(n(key), n(key));
+            table.rawset(n(key), n(key)).unwrap();
         }
-        table.rawset(n(3), n(30));
-        table.rawset(n(1), Value::Nil);
-        table.rawset(n(1), n(10));
+        table.rawset(n(3), n(30)).unwrap();
+        table.rawset(n(1), Value::Nil).unwrap();
+        table.rawset(n(1), n(10)).unwrap();
         assert_eq!(
             table.entries().collect::<Vec<_>>(),
             [(n(3), n(30)), (n(2), n(2)), (n(1), n(10))]
@@ -205,15 +370,15 @@ mod tests {
     fn cursor_crosses_compaction_even_if_its_last_key_is_removed() {
         let mut table = Table::default();
         for key in 1..=5 {
-            table.rawset(n(key), n(key));
+            table.rawset(n(key), n(key)).unwrap();
         }
         let mut cursor = TableCursor::default();
         assert_eq!(table.next(&mut cursor), Some((n(1), n(1))));
         assert_eq!(table.next(&mut cursor), Some((n(2), n(2))));
         for key in [1, 2, 4] {
-            table.rawset(n(key), Value::Nil);
+            table.rawset(n(key), Value::Nil).unwrap();
         }
-        table.rawset(n(2), n(20));
+        table.rawset(n(2), n(20)).unwrap();
         assert_eq!(table.next(&mut cursor), Some((n(3), n(3))));
         assert_eq!(table.next(&mut cursor), Some((n(5), n(5))));
         assert_eq!(table.next(&mut cursor), Some((n(2), n(20))));
@@ -224,11 +389,11 @@ mod tests {
     fn length_follows_the_upstream_border_search() {
         let mut table = Table::default();
         for key in [1, 3, 4] {
-            table.rawset(n(key), Value::Bool(true));
+            table.rawset(n(key), Value::Bool(true)).unwrap();
         }
         // KahluaUtil.java:323–336 with high=6 tries 3 (present), 5 (absent), 4 (present).
         assert_eq!(table.len(), 4);
-        table.rawset(n(3), Value::Nil);
+        table.rawset(n(3), Value::Nil).unwrap();
         // high=4 tries 2 (absent), 1 (present) and stops at the first hole.
         assert_eq!(table.len(), 1);
     }
@@ -236,14 +401,97 @@ mod tests {
     #[test]
     fn keys_use_java_double_equality() {
         let mut table = Table::default();
-        table.rawset(Value::Number(0.0), n(1));
-        table.rawset(Value::Number(-0.0), n(2));
-        table.rawset(Value::Number(f64::NAN), n(3));
-        table.rawset(Value::Number(f64::from_bits(0xfff8_0000_0000_0012)), n(4));
+        table.rawset(Value::Number(0.0), n(1)).unwrap();
+        table.rawset(Value::Number(-0.0), n(2)).unwrap();
+        table.rawset(Value::Number(f64::NAN), n(3)).unwrap();
+        table
+            .rawset(Value::Number(f64::from_bits(0xfff8_0000_0000_0012)), n(4))
+            .unwrap();
         assert_eq!(table.rawget(Value::Number(0.0)), n(1));
         assert_eq!(table.rawget(Value::Number(-0.0)), n(2));
         assert_eq!(table.rawget(Value::Number(f64::NAN)), n(4));
         assert_eq!(table.rawget(Value::Nil), Value::Nil);
         assert_eq!(table.entries().count(), 3);
+    }
+
+    /// KahluaArray.java:85–112, worked through by hand: the length is the highest assigned index, a
+    /// nil at the end shortens it to the next value below, and a nil anywhere else is a hole.
+    #[test]
+    fn an_array_length_is_its_highest_assigned_index() {
+        let mut array = Table::new_array();
+        assert_eq!(array.len(), 0);
+        assert!(array.is_empty());
+        array.rawset(n(10), n(1)).unwrap();
+        assert_eq!(array.len(), 10);
+        array.rawset(n(10), Value::Nil).unwrap();
+        assert_eq!(array.len(), 0);
+        array.rawset(n(1), n(1)).unwrap();
+        array.rawset(n(2), n(2)).unwrap();
+        assert_eq!(array.len(), 2);
+        // A nil below the end leaves the length where it is, and leaves the hole.
+        array.rawset(n(1), Value::Nil).unwrap();
+        assert_eq!(array.len(), 2);
+        assert_eq!(array.rawget(n(1)), Value::Nil);
+        assert_eq!(array.entries().collect::<Vec<_>>(), [(n(2), n(2))]);
+        array.rawset(n(2), Value::Nil).unwrap();
+        assert_eq!(array.len(), 0);
+        // A nil past the end is dropped: no growth, no error, no length.
+        array.rawset(n(1000), Value::Nil).unwrap();
+        assert_eq!(array.len(), 0);
+        assert_eq!(array.allocation_size(), 16 * size_of::<Value>());
+    }
+
+    /// `rawget` reads through `Double.intValue()`, so a fractional key truncates towards zero and
+    /// any other key reads as absent rather than failing.
+    #[test]
+    fn an_array_reads_every_key_but_sets_only_its_own_indices() {
+        let mut array = Table::new_array();
+        array.rawset(n(1), n(40)).unwrap();
+        assert_eq!(array.rawget(Value::Number(1.75)), n(40));
+        assert_eq!(array.rawget(Value::Bool(true)), Value::Nil);
+        assert_eq!(array.rawget(Value::Nil), Value::Nil);
+        assert_eq!(array.rawget(Value::Number(-3.0)), Value::Nil);
+        // getKeyIndex gives -1 for a non-number, and `rawset` reports that as an invalid key.
+        assert_eq!(array.rawset(Value::Bool(true), n(1)), Err(BadSet::InvalidKey));
+        assert_eq!(array.rawset(Value::Nil, n(1)), Err(BadSet::InvalidKey));
+        // -1 is the one index that collides with that marker, so Kahlua calls it an invalid key too.
+        assert_eq!(array.rawset(Value::Number(-1.0), n(1)), Err(BadSet::InvalidKey));
+        assert_eq!(array.rawset(Value::Number(0.0), n(1)), Err(BadSet::IndexOutOfRange(0)));
+        assert_eq!(
+            array.rawset(Value::Number(-2.5), n(1)),
+            Err(BadSet::IndexOutOfRange(-2))
+        );
+    }
+
+    /// KahluaArray.java:31–67: 1..len(), the holes skipped, and nothing once it has run out.
+    #[test]
+    fn an_array_iterates_its_indices_in_order_and_skips_the_holes() {
+        let mut array = Table::new_array();
+        for key in [1, 2, 3, 4] {
+            array.rawset(n(key), n(key * 10)).unwrap();
+        }
+        array.rawset(n(2), Value::Nil).unwrap();
+        let mut cursor = TableCursor::default();
+        assert_eq!(array.next(&mut cursor), Some((n(1), n(10))));
+        assert_eq!(array.next(&mut cursor), Some((n(3), n(30))));
+        assert_eq!(array.next(&mut cursor), Some((n(4), n(40))));
+        assert_eq!(array.next(&mut cursor), None);
+        // The iterator re-reads the length, so what the array grows by now is still walked.
+        array.rawset(n(5), n(50)).unwrap();
+        assert_eq!(array.next(&mut cursor), Some((n(5), n(50))));
+        assert_eq!(array.next(&mut cursor), None);
+    }
+
+    /// `new Object[2 * index - 1]`, copied from the sixteen an array starts with.
+    #[test]
+    fn an_array_grows_to_twice_the_index_it_was_given() {
+        let mut array = Table::new_array();
+        assert_eq!(array.insertion_cost(n(16), n(1)), 0);
+        assert_eq!(array.insertion_cost(n(17), n(1)), 17 * size_of::<Value>());
+        // A nil never grows the array, whatever index it is given.
+        assert_eq!(array.insertion_cost(n(400), Value::Nil), 0);
+        array.rawset(n(400), n(1)).unwrap();
+        assert_eq!(array.allocation_size(), 799 * size_of::<Value>());
+        assert_eq!(array.insertion_cost(n(400), n(2)), 0);
     }
 }

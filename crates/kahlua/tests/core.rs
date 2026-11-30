@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use kahlua::{Ctx, Error, ErrorKind, Lua, Proto, Ret, TableRef, Value, ValueType};
+use kahlua::{Ctx, Error, ErrorKind, Lua, Proto, Ret, TableRef, Value, ValueType, run_on_large_stack};
 use kahlua_compiler::{Constant, opcode::*};
 
 fn new_lua() -> Lua {
@@ -326,7 +326,7 @@ fn index_newindex_call_self_and_protected_metatable() {
     let error = lua
         .call(lua.get_global("setmetatable"), &[object, Value::Nil])
         .unwrap_err();
-    assert_eq!(error.message(), Some("cannot change a protected metatable"));
+    assert_eq!(error.message.as_deref(), Some("cannot change a protected metatable"));
 
     let get = lua.get_global("tostring");
     fn show(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
@@ -371,7 +371,7 @@ fn index_errors_have_upstream_text() {
         (get, object, "loop in gettable"),                                // KahluaThread.java:1109.
         (set, object, "loop in settable"),                                // KahluaThread.java:1140.
     ] {
-        assert_eq!(lua.call(fun, &[arg]).unwrap_err().message(), Some(expected));
+        assert_eq!(lua.call(fun, &[arg]).unwrap_err().message.as_deref(), Some(expected));
     }
 }
 
@@ -625,11 +625,11 @@ fn coroutine_yields_and_resumes_with_values() {
     assert_eq!(as_text(&lua, out[0]), "dead");
     // CoroutineLib.java:122–124 and :156.
     assert_eq!(
-        lua.call(resume, &[co]).unwrap_err().message(),
+        lua.call(resume, &[co]).unwrap_err().message.as_deref(),
         Some("Can not resume coroutine that is in status: dead")
     );
     assert_eq!(
-        lua.call(yield_fn, &[]).unwrap_err().message(),
+        lua.call(yield_fn, &[]).unwrap_err().message.as_deref(),
         Some("Can not yield outside of a coroutine")
     );
 }
@@ -780,12 +780,15 @@ fn function_environment_and_instruction_interrupt_limits() {
     lua.set_instruction_limit(10);
     // These resource controls are kahlua-rs extensions from docs/architecture.md.
     assert_eq!(
-        lua.call(loop_, &[]).unwrap_err().message(),
+        lua.call(loop_, &[]).unwrap_err().message.as_deref(),
         Some("instruction limit exceeded")
     );
     lua.set_instruction_limit(None);
     lua.interrupt_handle().store(true, Ordering::Relaxed);
-    assert_eq!(lua.call(loop_, &[]).unwrap_err().message(), Some("interrupted"));
+    assert_eq!(
+        lua.call(loop_, &[]).unwrap_err().message.as_deref(),
+        Some("interrupted")
+    );
     lua.interrupt_handle().store(false, Ordering::Relaxed);
     assert_eq!(lua.call(f, &[]).unwrap(), [Value::Number(7.0)]);
 }
@@ -882,7 +885,7 @@ fn interruption_is_observed_at_a_backward_jump_inside_a_call() {
     );
     // docs/architecture.md specifies the embedding interrupt control.
     let error = lua.call(f, &[arm, userdata]).unwrap_err();
-    assert_eq!(error.message(), Some("interrupted"));
+    assert_eq!(error.message.as_deref(), Some("interrupted"));
     flag.store(false, Ordering::Relaxed);
 }
 
@@ -910,11 +913,14 @@ fn native_library_arguments_and_resource_loader() {
         "Could not find the bytecode for 'missing' in classpath"
     );
     assert_eq!(
-        lua.call(load_bytecode, &[]).unwrap_err().message(),
+        lua.call(load_bytecode, &[]).unwrap_err().message.as_deref(),
         Some("missing argument #1to 'loader'")
     );
     assert_eq!(
-        lua.call(load_bytecode, &[Value::Bool(false)]).unwrap_err().message(),
+        lua.call(load_bytecode, &[Value::Bool(false)])
+            .unwrap_err()
+            .message
+            .as_deref(),
         Some("bad argument #1 to 'loader' (string expected, got nil)")
     );
     let tonumber = lua.get_global("tonumber");
@@ -928,14 +934,16 @@ fn native_library_arguments_and_resource_loader() {
     assert_eq!(
         lua.call(tonumber, &[invalid_radix, Value::Number(1.0)])
             .unwrap_err()
-            .message(),
+            .message
+            .as_deref(),
         Some("base out of range")
     );
     let invalid_radix = string(&mut lua, "1");
     assert_eq!(
         lua.call(tonumber, &[invalid_radix, Value::Number(2.5)])
             .unwrap_err()
-            .message(),
+            .message
+            .as_deref(),
         Some("base is not an integer")
     );
 }
@@ -1001,7 +1009,7 @@ fn setfenv_and_getfenv_use_the_numeric_call_level() {
     );
     // BaseLib.java:234.
     let error = lua.call(getfenv, &[Value::Number(-1.0)]).unwrap_err();
-    assert_eq!(error.message(), Some("level must be non-negative"));
+    assert_eq!(error.message.as_deref(), Some("level must be non-negative"));
 }
 
 #[test]
@@ -1103,7 +1111,7 @@ fn a_coroutine_that_cannot_be_started_stays_suspended_and_raises_in_the_resumer(
     // CoroutineLib.java:118–121 raises in the resumer, so this is an error and not `false, message`.
     let error = lua.call(resume, &[co]).unwrap_err();
     lua.set_memory_limit(None);
-    assert_eq!(error.message(), Some("not enough memory"));
+    assert_eq!(error.message.as_deref(), Some("not enough memory"));
     let out = lua.call(status, &[co]).unwrap();
     assert_eq!(as_text(&lua, out[0]), "suspended");
     assert_eq!(lua.call(resume, &[co]).unwrap(), [Value::Bool(true)]);
@@ -1132,7 +1140,7 @@ fn every_prototype_of_a_chunk_carries_the_chunk_name() {
     outer.protos.push(Arc::new(inner));
     let f = lua.load_proto(outer, "named").unwrap();
     let error = lua.call(f, &[]).unwrap_err();
-    assert_eq!(error.message(), Some("attempted index of non-table: null"));
+    assert_eq!(error.message.as_deref(), Some("attempted index of non-table: null"));
     // Prototype.java:145–147 gives every prototype of the chunk the one name.
     assert_eq!(error.traceback, "at named:2\nat named:2\n");
 }
@@ -1180,7 +1188,7 @@ fn a_concat_charges_its_buffer_before_building_it() {
     let used = lua.heap().memory_used();
     lua.set_memory_limit(used + 4096);
     let error = lua.call(f, &[piece, piece]).unwrap_err();
-    assert_eq!(error.message(), Some("not enough memory"));
+    assert_eq!(error.message.as_deref(), Some("not enough memory"));
     lua.set_memory_limit(used + 32768);
     assert_eq!(lua.call(f, &[piece, piece]).unwrap(), [whole]);
     lua.set_memory_limit(None);
@@ -1302,7 +1310,7 @@ fn an_error_that_leaves_the_vm_renders_its_value_as_kahlua_renders_it() {
         (Value::Nil, "nil"),
     ] {
         let error = lua.call(raise, &[value]).unwrap_err();
-        assert_eq!(error.message(), Some(shown), "{value:?}");
+        assert_eq!(error.message.as_deref(), Some(shown), "{value:?}");
         // Display shows the message, never Rust's own debug text for the value.
         assert!(error.to_string().starts_with(shown), "{}", error);
         // The raised value comes through untouched. NaN is never equal to itself, as in Lua.
@@ -1315,7 +1323,7 @@ fn an_error_that_leaves_the_vm_renders_its_value_as_kahlua_renders_it() {
     let text = Value::Str(lua.heap_mut().intern("plain").unwrap());
     lua.pin(text);
     let error = lua.call(raise, &[text]).unwrap_err();
-    assert_eq!(error.message(), Some("plain"));
+    assert_eq!(error.message.as_deref(), Some("plain"));
 
     // A table has no Java text of its own, so Kahlua shows what its toString gives; the port's
     // rendering is its own, but it must still be a message and not a debug dump.
@@ -1323,10 +1331,72 @@ fn an_error_that_leaves_the_vm_renders_its_value_as_kahlua_renders_it() {
     lua.pin(table);
     let error = lua.call(raise, &[table]).unwrap_err();
     assert!(
-        error.message().is_some_and(|message| message.starts_with("table 0x")),
+        error
+            .message
+            .as_deref()
+            .is_some_and(|message| message.starts_with("table 0x")),
         "{error}"
     );
     assert_eq!(error.value, table);
+}
+
+/// A pin belongs to the state that handed it out: a heap reference means nothing in another state,
+/// so unpinning there must release nothing of its own.
+#[test]
+fn a_pin_is_only_good_in_the_state_that_made_it() {
+    let mut one = new_lua();
+    let mut two = new_lua();
+    let kept = Value::Table(two.heap_mut().new_table().unwrap());
+    let in_two = two.pin(kept);
+    let own = Value::Table(one.heap_mut().new_table().unwrap());
+    let in_one = one.pin(own);
+
+    assert_eq!(one.unpin(in_two), None, "a foreign pin releases nothing");
+    assert_eq!(two.unpin(in_one), None);
+    // The foreign unpins left both states' own pins in place.
+    assert_eq!(two.unpin(in_two), Some(kept));
+    assert!(one.unpin(in_one).is_some());
+    // A pin released twice is gone, not another state's slot.
+    assert_eq!(two.unpin(in_two), None);
+}
+
+/// `KahluaThread.pcall` returns `{ false, errorMessage, stackTrace, exception }`, and the fourth is
+/// the Java exception itself (KahluaThread.java:1218–1237). `Throwable.toString()` is
+/// "<class name>: <getMessage()>"; `BaseLib.error` raises a `KahluaException`, whose `getMessage` is
+/// the raised value's own `toString` (KahluaException.java:35–40), and everything the VM itself
+/// refuses is a `RuntimeException` over the message (`KahluaUtil.fail`).
+#[test]
+fn the_fourth_pcall_result_reads_as_a_java_throwable() {
+    let mut lua = Lua::new();
+    let shown = |lua: &mut Lua, body: &str| {
+        let source = format!(
+            "local ok, message, trace, exception = pcall(function() {body} end)
+             return tostring(ok) .. '|' .. tostring(message) .. '|' .. type(exception) .. '|' .. tostring(exception)"
+        );
+        let chunk = lua.load(&source, "fixture").expect("compiles");
+        match lua.call(chunk, &[]).expect("pcall catches").first() {
+            Some(&Value::Str(text)) => lua.heap().string(text).to_utf8_lossy(),
+            other => panic!("{body} gave {other:?}"),
+        }
+    };
+    assert_eq!(
+        shown(&mut lua, "error('boom')"),
+        "false|boom|userdata|se.krka.kahlua.vm.KahluaException: boom"
+    );
+    // The raised value reaches Lua untouched, so `tostring` gives Kahlua's own number text while the
+    // exception gives Java's.
+    assert_eq!(
+        shown(&mut lua, "error(1e7)"),
+        "false|10000000|userdata|se.krka.kahlua.vm.KahluaException: 1.0E7"
+    );
+    assert_eq!(
+        shown(&mut lua, "error(nil)"),
+        "false|nil|userdata|se.krka.kahlua.vm.KahluaException: nil"
+    );
+    assert_eq!(
+        shown(&mut lua, "local t = nil return t.x"),
+        "false|attempted index of non-table: null|userdata|java.lang.RuntimeException: attempted index of non-table: null"
+    );
 }
 
 #[test]
@@ -1466,4 +1536,44 @@ fn protected_call_trace_prefix_preserves_unpaired_utf16_units() {
     // BaseLib.java:282–289 and Coroutine.java:261 append the verbatim Java string before the native frame.
     let expected: Vec<_> = std::iter::once(0xd800).chain("at error\n".encode_utf16()).collect();
     assert_eq!(lua.heap().string(trace).units().collect::<Vec<_>>(), expected);
+}
+
+/// How many values `unpack` may spread: the stack limit as Kahlua counts it.
+///
+/// `tests/parity/limits.lua` searches for the largest `select("#", unpack(t))` that returns. The
+/// recordings have upstream Kahlua2 reach 976 of its 1000 registers and the Kahlua Project Zomboid
+/// ships reach 2976 of its 3000 (`tests/parity/expected/limits.kahlua2.txt`, `limits.pz.txt`), both
+/// 24 short of the limit. Those 24 are the slots `Coroutine.objectStack` holds and this port's stack
+/// does not: one per call frame, for the function value Kahlua keeps at `returnBase`.
+#[test]
+fn the_value_stack_limit_counts_the_slots_kahlua_counts() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/parity/limits.lua");
+    let probe = std::fs::read_to_string(path).expect("the limits probe");
+    for (frames, stack, reached) in [(100, 1000, "976"), (1000, 3000, "2976")] {
+        // The deepest run goes 995 Lua frames down, which a debug build cannot do on a small stack.
+        let line = run_on_large_stack(|| {
+            // `limits.lua` wants the whole upstream environment: `ipairs` comes from stdlib.lua.
+            let mut lua = Lua::new();
+            lua.gc_stress(std::env::var_os("KAHLUA_GC_STRESS").is_some());
+            lua.set_call_limits(frames, stack);
+            let lines = Arc::new(Mutex::new(Vec::new()));
+            let collected = lines.clone();
+            lua.set_output(Box::new(move |line| {
+                collected.lock().expect("a sink").push(line.to_owned());
+            }));
+            let chunk = lua.load(&probe, "limits.lua").expect("the probe compiles");
+            lua.call(chunk, &[]).expect("the probe runs");
+            drop(lua);
+            let lines = Arc::try_unwrap(lines).expect("the only sink").into_inner().unwrap();
+            lines
+                .into_iter()
+                .find(|line| line.starts_with("stack values\t"))
+                .expect("the probe reports the stack values it reached")
+        });
+        assert_eq!(
+            line,
+            format!("stack values\t{reached}"),
+            "with a {stack}-register stack"
+        );
+    }
 }

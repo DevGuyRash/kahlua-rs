@@ -166,8 +166,11 @@ fn string_byte(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         return Ok(Ret::Values(0));
     }
     let from = i as usize - 1;
-    for unit in &s[from..from + count as usize] {
-        ctx.push(Value::Number(f64::from(*unit)))?;
+    // As in Kahlua, the results take the arguments' own slots (`setTop(nReturns)`), so a long
+    // `string.byte` reaches the same length against the same stack limit.
+    ctx.set_top(count as usize)?;
+    for (slot, unit) in s[from..from + count as usize].iter().enumerate() {
+        ctx.set_slot(slot, Value::Number(f64::from(*unit)))?;
     }
     Ok(Ret::Values(count as usize))
 }
@@ -760,7 +763,7 @@ fn gsub(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     if template.is_none() && !matches!(replacement, Value::Function(_) | Value::Table(_)) {
         return Err(Error::runtime(format!(
             "string/function/table expected, got {}",
-            ctx.vm.java_string(replacement, false)
+            ctx.vm.heap.java_string(replacement, false)
         )));
     }
     let limit = ctx.opt_number(4).map_or(i32::MAX, |value| value as i32);
@@ -1462,7 +1465,7 @@ mod tests {
     fn fails(lua: &mut Lua, name: &str, args: &[Value]) -> String {
         let function = library(lua, name);
         let error = lua.call(function, args).unwrap_err();
-        error.message().unwrap_or("<value>").to_string()
+        error.message.as_deref().unwrap_or("<value>").to_string()
     }
 
     fn number(value: f64) -> Value {

@@ -4,7 +4,7 @@ use super::{
     ReturnTo, Vm,
     execute::{Args, CallStyle, Flow},
 };
-use kahlua_java::{double_to_string, number_to_string, strict, tonumber};
+use kahlua_java::{number_to_string, strict, tonumber};
 
 use crate::{Error, StrRef, TableRef, Value, ValueType};
 
@@ -129,7 +129,7 @@ impl Vm {
                 Value::Nil => {
                     return Err(Error::runtime(format!(
                         "attempted index of non-table: {}",
-                        self.java_string(current, false)
+                        self.heap.java_string(current, false)
                     )));
                 }
                 fun @ Value::Function(_) => return Ok(Lookup::Call(fun)),
@@ -301,8 +301,8 @@ impl Vm {
             if fun.is_nil() {
                 return Err(Error::runtime(format!(
                     "__concat not defined for operands: {} and {}",
-                    self.java_string(left, false),
-                    self.java_string(result, false)
+                    self.heap.java_string(left, false),
+                    self.heap.java_string(result, false)
                 )));
             }
             self.meta_call(
@@ -349,41 +349,24 @@ impl Vm {
         self.heap.intern_units(&buffer)
     }
 
-    pub(crate) fn java_string(&self, value: Value, lua_nil: bool) -> String {
-        match value {
-            Value::Nil => if lua_nil { "nil" } else { "null" }.into(),
-            Value::Str(s) => self.heap.string(s).to_utf8_lossy(),
-            Value::Bool(b) => b.to_string(),
-            // Java's string concatenation calls String.valueOf, which is Double.toString: "NaN",
-            // "Infinity", "3.0", "1.0E7". This is not Lua's tostring, which would give "3" and "1e+07".
-            Value::Number(n) => double_to_string(n),
-            Value::Table(t) => format!("table 0x{}", t.index),
-            Value::Function(f) if f.is_native() => self.heap.native(f).name.to_string(),
-            Value::Function(f) => {
-                let proto = self.heap.protos.get(self.heap.closure(f).proto.into());
-                if let Some(line) = proto.lines.first() {
-                    format!("function {}:{line}", proto.source)
-                } else {
-                    format!("function[{}]", f.index)
-                }
-            }
-            Value::Thread(t) => format!("se.krka.kahlua.vm.Coroutine@{:x}", t.index),
-            Value::Userdata(u) => format!("userdata 0x{}", u.index),
-        }
-    }
-
+    /// The `ClassCastException` a Kahlua site raises when it casts `value` to `expected`.
+    ///
+    /// A nil never gets here: `(KahluaTable) null` is a null in Java, so a site that is handed one fails at the
+    /// first method it calls on it instead, with that call's own message (`crate::java`).
     pub(crate) fn cast_error(&self, value: Value, expected: &str) -> Error {
+        use crate::java::class;
         let class = match value {
             Value::Nil => return Error::runtime("null"),
-            Value::Bool(_) => "java.lang.Boolean",
-            Value::Number(_) => "java.lang.Double",
-            Value::Str(_) => "java.lang.String",
-            Value::Table(_) => "se.krka.kahlua.j2se.KahluaTableImpl",
-            Value::Function(f) if !f.is_native() => "se.krka.kahlua.vm.LuaClosure",
-            Value::Function(_) => "se.krka.kahlua.vm.JavaFunction",
-            Value::Thread(_) => "se.krka.kahlua.vm.Coroutine",
-            Value::Userdata(_) => "java.lang.Object",
+            Value::Bool(_) => class::BOOLEAN,
+            Value::Number(_) => class::DOUBLE,
+            Value::Str(_) => class::STRING,
+            Value::Table(t) if self.heap.table(t).is_array() => class::KAHLUA_ARRAY,
+            Value::Table(_) => class::KAHLUA_TABLE_IMPL,
+            Value::Function(f) if !f.is_native() => class::LUA_CLOSURE,
+            Value::Function(_) => class::JAVA_FUNCTION,
+            Value::Thread(_) => class::COROUTINE,
+            Value::Userdata(_) => class::OBJECT,
         };
-        Error::runtime(format!("{class} cannot be cast to {expected}"))
+        Error::runtime(crate::java::cast(class, expected))
     }
 }

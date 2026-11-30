@@ -18,9 +18,20 @@ fn loadstring(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         return failed(ctx, "not enough arguments");
     }
     let source = match ctx.arg(1) {
-        Value::Str(s) => ctx.heap().string(s).units().collect::<Vec<u16>>(),
+        // `LuaCompiler.loadstring` hands the lexer `source.getBytes("UTF-8")` through an `InputStreamReader`,
+        // which is a round trip for any text and turns a lone surrogate into a question mark.
+        Value::Str(s) => {
+            let units = ctx.heap().string(s).units().collect::<Vec<u16>>();
+            kahlua_java::decode_utf8(&kahlua_java::encode_utf8(&units))
+        }
         Value::Nil => return failed(ctx, "No source given"),
-        _ => return failed(ctx, "class java.lang.Double cannot be cast to class java.lang.String"),
+        // `(String) callFrame.get(0)` on anything else, whose ClassCastException `loadstring` catches into
+        // its second result.
+        value => {
+            let message = ctx.vm.cast_error(value, crate::java::class::STRING);
+            let message = message.message.unwrap_or_default();
+            return failed(ctx, &message);
+        }
     };
     let name = match ctx.arg(2) {
         Value::Str(s) if ctx.nargs() >= 2 => Some(ctx.heap().string(s).to_utf8_lossy()),

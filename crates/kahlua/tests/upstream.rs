@@ -162,6 +162,7 @@ suite! {
     loadstring => "loadstring.lua";
     locals => "locals.lua";
     loop_ => "loop.lua";
+    luaarray => "luaarray.lua";
     math => "math.lua";
     metatable => "metatable.lua";
     metatable_add => "metatable_add.lua";
@@ -186,13 +187,6 @@ suite! {
     utf8 => "utf8.lua";
     vararg => "vararg.lua";
     yieldbug => "yieldbug.lua";
-}
-
-/// `luaarray.lua` exercises `table.newarray`, Kahlua's array-backed table, which the core does not have yet.
-#[test]
-#[ignore = "the core has no array table yet, so table.newarray cannot behave as Kahlua's does"]
-fn luaarray() {
-    check("luaarray.lua");
 }
 
 /// `array.lua` is the test for `se.krka.kahlua.test.UserdataArray`, the class that registers the global `array`
