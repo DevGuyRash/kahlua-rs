@@ -140,11 +140,7 @@ impl Lua {
     pub fn load(&mut self, source: &str, chunk_name: &str) -> Result<Value, Error> {
         match kahlua_compiler::compile(source, chunk_name) {
             Ok(proto) => self.load_proto(proto, chunk_name),
-            Err(compile) => {
-                let mut error = Error::of(ErrorKind::Syntax, compile.into_message());
-                self.vm.finalize_error(&mut error);
-                Err(error)
-            }
+            Err(compile) => Err(self.syntax_error(compile)),
         }
     }
 
@@ -153,12 +149,18 @@ impl Lua {
     pub fn load_anonymous(&mut self, source: &str) -> Result<Value, Error> {
         match kahlua_compiler::compile_anonymous(source) {
             Ok(proto) => self.load_proto(proto, "stdin"),
-            Err(compile) => {
-                let mut error = Error::of(ErrorKind::Syntax, compile.into_message());
-                self.vm.finalize_error(&mut error);
-                Err(error)
-            }
+            Err(compile) => Err(self.syntax_error(compile)),
         }
+    }
+
+    /// The compiler's own failure as an [`Error`], keeping the position it already found so a host
+    /// has it without parsing the message.
+    fn syntax_error(&mut self, compile: kahlua_compiler::CompileError) -> Error {
+        let mut error = Error::of(ErrorKind::Syntax, compile.message());
+        error.chunk = compile.chunk().map(str::to_owned);
+        error.line = compile.line();
+        self.vm.finalize_error(&mut error);
+        error
     }
 
     pub fn load_proto(&mut self, proto: Proto, chunk_name: &str) -> Result<Value, Error> {

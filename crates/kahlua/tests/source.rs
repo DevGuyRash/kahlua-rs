@@ -44,6 +44,21 @@ fn a_syntax_error_is_reported_by_load() {
     let mut lua = Lua::new_bare();
     let error = lua.load("x = = 1", "bad").unwrap_err();
     assert!(error.to_string().contains("bad"), "{error}");
+    // The compiler already found the position, so the error carries it rather than only naming it in
+    // the message.
+    assert_eq!(error.kind, kahlua::ErrorKind::Syntax);
+    assert_eq!(error.chunk.as_deref(), Some("bad"));
+    assert_eq!(error.line, Some(1));
+
+    // `return` ends a block, so the second one is already too much on line two.
+    let error = lua.load("return 1\nreturn 2\n", "bad").unwrap_err();
+    assert_eq!(error.message.as_deref(), Some("bad:2: '<eof>' expected near `return`"));
+    assert_eq!(error.line, Some(2), "{error}");
+
+    // A chunk with no name of its own is positioned by its own text, as `loadstring(source)` is.
+    let error = lua.load_anonymous("x = = 1").unwrap_err();
+    assert_eq!(error.chunk.as_deref(), Some("[string \"x = = 1\"]"));
+    assert_eq!(error.line, Some(1));
 }
 
 /// The chunk's instructions, as the compiler really emits them.

@@ -226,17 +226,18 @@ impl Lexer {
 
     /// `LexState.lexerror`: `chunk:line: message` plus `` near `token` `` unless `token` is 0.
     pub(crate) fn lexerror(&self, msg: &str, token: i32) -> CompileError {
-        if token != 0 {
-            CompileError::new(format!(
+        let message = if token != 0 {
+            format!(
                 "{}:{}: {} near `{}`",
                 self.source,
                 self.linenumber,
                 msg,
                 self.txt_token(token)
-            ))
+            )
         } else {
-            CompileError::new(format!("{}:{}: {}", self.source, self.linenumber, msg))
-        }
+            format!("{}:{}: {}", self.source, self.linenumber, msg)
+        };
+        CompileError::at(&self.source, self.linenumber, message)
     }
 
     pub(crate) fn syntaxerror(&self, msg: &str) -> CompileError {
