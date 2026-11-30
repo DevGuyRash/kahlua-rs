@@ -78,6 +78,8 @@ impl Lua {
                 collect_requested: false,
                 interrupt: Arc::new(AtomicBool::new(false)),
                 instruction_limit: None,
+                max_frames: crate::vm::MAX_FRAMES,
+                max_stack: crate::vm::MAX_STACK,
                 remaining: u64::MAX,
                 instructions: 0,
                 native_depth: 0,
@@ -323,6 +325,20 @@ impl Lua {
 
     pub fn set_instruction_limit(&mut self, limit: impl Into<Option<u64>>) {
         self.vm.instruction_limit = limit.into();
+    }
+
+    /// How deep Lua calls may nest and how many registers one coroutine's stack may hold before a
+    /// program stops with a stack overflow. A state starts with upstream Kahlua's own limits (100
+    /// frames, 1000 registers); a Kahlua that grows its frame array further, as Project Zomboid's
+    /// does, is embedded by raising them.
+    pub fn set_call_limits(&mut self, frames: usize, stack: usize) {
+        self.vm.max_frames = frames.max(1);
+        self.vm.max_stack = stack.max(1);
+    }
+
+    /// The limits [`Lua::set_call_limits`] sets, as (frames, registers).
+    pub fn call_limits(&self) -> (usize, usize) {
+        (self.vm.max_frames, self.vm.max_stack)
     }
 
     /// The flag the VM checks at backward jumps and calls. Raising it stops the program with an

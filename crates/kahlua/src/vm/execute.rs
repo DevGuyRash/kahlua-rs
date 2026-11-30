@@ -6,7 +6,7 @@ use std::{
 use kahlua_compiler::opcode::*;
 
 use super::{
-    Ctx, Frame, FrameKind, MAX_FRAMES, MAX_NATIVE_DEPTH, MAX_STACK, NativeCode, Ret, ReturnTo, UpValue, Vm,
+    Ctx, Frame, FrameKind, MAX_NATIVE_DEPTH, NativeCode, Ret, ReturnTo, UpValue, Vm,
     meta::{Lookup, Name},
 };
 use crate::{CoRef, Error, ErrorKind, FnRef, TableRef, Value, heap::OUT_OF_MEMORY, value::ProtoRef};
@@ -182,7 +182,7 @@ impl Vm {
         };
         let base = start + extras;
         let end = base + registers;
-        if end > MAX_STACK || (!replacing && self.active().frames.len() >= MAX_FRAMES) {
+        if end > self.max_stack || (!replacing && self.active().frames.len() >= self.max_frames) {
             return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
         }
 
