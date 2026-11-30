@@ -24,9 +24,11 @@ pub enum ErrorKind {
 
 /// A failure on its way out of the VM.
 ///
-/// `message` is `None` only while a script's own non-string value is unwinding, and `value` holds it
-/// then. `chunk` and `line` name the innermost Lua frame the error passed through, so a host has the
-/// position without parsing the traceback. Both are `None` for an error that never left a native.
+/// `message` is `None` only while a script's own non-string value is still unwinding; by the time
+/// the error leaves the VM it holds that value rendered as Kahlua renders it, and `value` still
+/// holds the value itself. `chunk` and `line` name the innermost Lua frame the error passed through,
+/// so a host has the position without parsing the traceback. Both are `None` for an error that never
+/// left a native.
 ///
 /// The trace prefix is `error`'s second argument (`BaseLib.java:282–289`), owned as the UTF-16 units
 /// Kahlua's `String` holds. A heap reference would not do: an error travels out of `Ctx::call`
@@ -80,10 +82,10 @@ impl Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(message) = &self.message {
-            f.write_str(message)?;
-        } else {
-            write!(f, "{:?}", self.value)?;
+        match &self.message {
+            Some(message) => f.write_str(message)?,
+            // Only an error still in flight inside a native has no message yet.
+            None => write!(f, "{:?}", self.value)?,
         }
         if !self.traceback.is_empty() {
             write!(f, "\n{}", self.traceback)?;

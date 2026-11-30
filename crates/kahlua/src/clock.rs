@@ -13,6 +13,19 @@ pub enum Clock {
 }
 
 impl Clock {
+    /// Nanoseconds as Java's `System.nanoTime` reads them, which `new Random()` mixes into its seed. The origin
+    /// is arbitrary in Java and here, so only differences mean anything; a fixed clock makes even `newrandom()`
+    /// repeat, which is the only way a test can pin a sequence it did not seed.
+    pub fn now_nanos(&mut self) -> i64 {
+        if let Self::Real = self {
+            return match SystemTime::now().duration_since(UNIX_EPOCH) {
+                Ok(since) => i64::try_from(since.as_nanos()).unwrap_or(i64::MAX),
+                Err(_) => 0,
+            };
+        }
+        self.now_ms().saturating_mul(1_000_000)
+    }
+
     /// Milliseconds since the epoch, as Java's `System.currentTimeMillis`.
     pub fn now_ms(&mut self) -> i64 {
         match self {
@@ -43,6 +56,11 @@ impl Ctx<'_> {
     /// Milliseconds since the epoch from the state's clock. Advances a fixed clock by one step.
     pub fn now_ms(&mut self) -> i64 {
         self.vm.clock.now_ms()
+    }
+
+    /// Nanoseconds from the state's clock. Advances a fixed clock by one step.
+    pub fn now_nanos(&mut self) -> i64 {
+        self.vm.clock.now_nanos()
     }
 }
 

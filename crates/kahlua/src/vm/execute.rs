@@ -991,9 +991,13 @@ impl Vm {
         Self::render_trace_prefix(error);
         error.value = self.error_value(error);
         if error.message.is_none() {
-            if let Value::Str(string) = error.value {
-                error.message = Some(self.heap.string(string).to_utf8_lossy());
-            }
+            // KahluaException.getMessage() is `errorMessage.toString()` (KahluaException.java:35–40):
+            // a string as itself, a number as Java's `Double.toString`, anything else as Kahlua
+            // renders it. `value` still holds what the script raised.
+            error.message = Some(match error.value {
+                Value::Str(string) => self.heap.string(string).to_utf8_lossy(),
+                value => self.java_string(value, true),
+            });
         } else if error.value == self.oom {
             error.message = Some(OUT_OF_MEMORY.to_owned());
         }

@@ -157,9 +157,9 @@ impl FnRef {
 pub(crate) struct Userdata {
     pub value: Box<dyn Any + Send>,
     pub bytes: usize,
-    /// The class name, which keys this userdata's metatable in the environment's
-    /// `__classmetatables`, as Kahlua keys it by the object's Java class.
-    pub class: Option<StrRef>,
+    /// Kahlua gives a Java object the metatable registered for its class in `__classmetatables`, so two
+    /// userdata of different classes have different metatables and a plain `new Object()` has none.
+    pub metatable: Option<TableRef>,
     /// Lua values the host keeps in this userdata. The collector traces them, so a host object may
     /// hold tables, closures and strings without pinning each one.
     pub slots: Vec<Value>,
@@ -272,19 +272,32 @@ impl Heap {
         self.new_userdata_with_size(value, 0)
     }
 
+    /// Userdata of a class that has a metatable, as `RandomLib` registers one for `java.util.Random`.
+    pub fn new_userdata_with_metatable<T: Any + Send>(
+        &mut self,
+        value: T,
+        metatable: TableRef,
+    ) -> Result<UdRef, Error> {
+        self.new_boxed_userdata(Box::new(value), size_of::<T>(), Some(metatable))
+    }
+
+    pub fn userdata_metatable(&self, reference: UdRef) -> Option<TableRef> {
+        self.userdata.get(reference.into()).metatable
+    }
+
     /// Charge an additional allocation owned by the userdata payload.
     pub fn new_userdata_with_size<T: Any + Send>(&mut self, value: T, bytes: usize) -> Result<UdRef, Error> {
         let bytes = bytes.checked_add(size_of::<T>()).ok_or_else(out_of_memory)?;
         self.new_boxed_userdata(Box::new(value), bytes, None)
     }
 
-    /// A userdata over an already boxed payload, so a host can hand over a `Box<dyn Any + Send>` and
-    /// name the class whose metatable it answers to.
+    /// A userdata over an already boxed payload, so a host can hand over a `Box<dyn Any + Send>`
+    /// together with the class metatable it answers to.
     pub(crate) fn new_boxed_userdata(
         &mut self,
         value: Box<dyn Any + Send>,
         bytes: usize,
-        class: Option<StrRef>,
+        metatable: Option<TableRef>,
     ) -> Result<UdRef, Error> {
         let total = bytes
             .checked_add(size_of::<Slot<Userdata>>())
@@ -295,7 +308,7 @@ impl Heap {
             .insert(Userdata {
                 value,
                 bytes,
-                class,
+                metatable,
                 slots: Vec::new(),
             })
             .into())
@@ -307,10 +320,6 @@ impl Heap {
 
     pub fn userdata_mut<T: Any>(&mut self, reference: UdRef) -> Option<&mut T> {
         self.userdata.get_mut(reference.into()).value.downcast_mut()
-    }
-
-    pub fn userdata_class(&self, reference: UdRef) -> Option<StrRef> {
-        self.userdata.get(reference.into()).class
     }
 
     /// The Lua values this userdata holds. The collector traces them.

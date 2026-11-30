@@ -5,7 +5,9 @@
 //! `lstrlib` and its hand-written float formatting), not PUC Lua's; where the two differ the
 //! comments say so and this port follows Kahlua.
 
-use crate::{Ctx, Error, Lua, NativeFn, Ret, StrRef, Value, ValueType, heap::OUT_OF_MEMORY, number::number_to_string};
+use kahlua_java::number_to_string;
+
+use crate::{Ctx, Error, Lua, NativeFn, Ret, StrRef, Value, ValueType, heap::OUT_OF_MEMORY};
 
 pub fn register(lua: &mut Lua) -> Result<(), Error> {
     let table = lua.heap_mut().new_table()?;

@@ -13,6 +13,12 @@ use crate::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pin(u64);
 
+impl Default for Lua {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Resolves the Java classpath resource names requested by `bytecodeloader`.
 pub type BytecodeLoader = fn(&str) -> Result<Option<Proto>, Error>;
 
@@ -70,12 +76,38 @@ impl Lua {
             .expect("new heap has no memory limit");
         lua.set_global("_VERSION", Value::Str(version))
             .expect("new heap has no memory limit");
+        // J2SEPlatform.setupEnvironment registers them in this order. UserdataArray comes between
+        // RandomLib and StringLib there, and is left out here: it is a class from Kahlua2's own test tree
+        // (se.krka.kahlua.test.UserdataArray), not part of the language.
+        crate::stdlib::math::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::base::register(&mut lua).expect("new heap has no memory limit");
+        crate::stdlib::random::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::string::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::coroutine::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::os::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::table::register(&mut lua).expect("new heap has no memory limit");
         crate::stdlib::compiler::register(&mut lua).expect("new heap has no memory limit");
+        lua.vm.collect();
+        lua
+    }
+
+    /// The whole upstream environment: every library `new_bare` registers, and then Kahlua's two Lua sources,
+    /// which is what `J2SEPlatform.setupEnvironment` finishes with. `stdlib.lua` defines `assert`, `ipairs`,
+    /// `pairs`, `table.sort`, `string.len`, `string.rep`, `string.gmatch`, `math.max`, `math.min`,
+    /// `math.random`, `math.randomseed` and `coroutine.wrap`; `serialize.lua` defines the serializer.
+    pub fn new() -> Self {
+        let mut lua = Self::new_bare();
+        let sources = [
+            ("stdlib.lua", include_str!("stdlib.lua")),
+            ("serialize.lua", include_str!("serialize.lua")),
+        ];
+        for (name, source) in sources {
+            let chunk = lua
+                .load(source, name)
+                .unwrap_or_else(|error| panic!("the embedded {name} compiles: {error}"));
+            lua.call(chunk, &[])
+                .unwrap_or_else(|error| panic!("the embedded {name} runs: {error}"));
+        }
         lua.vm.collect();
         lua
     }
@@ -181,15 +213,21 @@ impl Lua {
         Ok(metatable)
     }
 
-    /// A host object answering to `register_class(class, ..)`'s metatable.
+    /// A host object carrying the metatable `register_class(class, ..)` registered, which is how
+    /// every userdata of a class gets its metatable.
     ///
     /// Only the box itself is charged against the memory limit. A host that wants its payload
-    /// counted reports the size through [`Heap::new_userdata_with_size`] instead.
+    /// counted reports the size through [`Heap::new_userdata_with_metatable`] instead.
     pub fn create_userdata(&mut self, class: &str, value: Box<dyn Any + Send>) -> Result<UdRef, Error> {
-        let class = self.heap_mut().intern(class)?;
+        let classes = self.vm.class_metatables()?;
+        let key = Value::Str(self.heap_mut().intern(class)?);
+        let metatable = match self.heap().rawget(classes, key) {
+            Value::Table(metatable) => Some(metatable),
+            _ => None,
+        };
         self.vm
             .heap
-            .new_boxed_userdata(value, size_of::<Box<dyn Any + Send>>(), Some(class))
+            .new_boxed_userdata(value, size_of::<Box<dyn Any + Send>>(), metatable)
     }
 
     pub fn register(&mut self, name: &str, function: NativeFn) -> Result<FnRef, Error> {

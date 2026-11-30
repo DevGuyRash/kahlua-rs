@@ -95,7 +95,23 @@ fn embedding_and_base_environment() {
         as_text(&lua, lua.get_global("_VERSION")),
         "Kahlua 2.1.0 for Lua 5.1 (J2SE)"
     );
-    assert_eq!(lua.get_global("math"), Value::Nil);
+    // A bare state has the native libraries and nothing the Lua sources add, so math.pi is there while
+    // math.max, assert and pairs, which stdlib.lua defines, are not.
+    assert!(matches!(lua.get_global("math"), Value::Table(_)), "math");
+    assert!(matches!(lua.get_global("newrandom"), Value::Function(_)), "newrandom");
+    let chunk = lua
+        .load("return math.pi, math.huge, math.max, assert, pairs", "fixture")
+        .unwrap();
+    assert_eq!(
+        lua.call(chunk, &[]).unwrap(),
+        [
+            Value::Number(std::f64::consts::PI),
+            Value::Number(f64::INFINITY),
+            Value::Nil,
+            Value::Nil,
+            Value::Nil,
+        ]
+    );
     for name in [
         "pcall",
         "print",
@@ -1270,6 +1286,47 @@ fn a_native_anchors_a_value_in_its_result_area_across_calls() {
     let callee = load(&mut lua, proto(vec![returned(0, 0)], vec![], 1, 0));
     lua.pin(callee);
     assert_eq!(lua.call(anchored, &[callee]).unwrap(), []);
+}
+
+#[test]
+fn an_error_that_leaves_the_vm_renders_its_value_as_kahlua_renders_it() {
+    let mut lua = new_lua();
+    let raise = lua.get_global("error");
+    // KahluaException.getMessage() is `errorMessage.toString()` (KahluaException.java:35-40), and
+    // Java's String.valueOf(Double) is Double.toString: 1.0E7, not Lua's 1e+07 or a long.
+    for (value, shown) in [
+        (Value::Number(1e7), "1.0E7"),
+        (Value::Number(3.0), "3.0"),
+        (Value::Number(f64::NAN), "NaN"),
+        (Value::Bool(false), "false"),
+        (Value::Nil, "nil"),
+    ] {
+        let error = lua.call(raise, &[value]).unwrap_err();
+        assert_eq!(error.message(), Some(shown), "{value:?}");
+        // Display shows the message, never Rust's own debug text for the value.
+        assert!(error.to_string().starts_with(shown), "{}", error);
+        // The raised value comes through untouched. NaN is never equal to itself, as in Lua.
+        match (error.value, value) {
+            (Value::Number(raised), Value::Number(sent)) if sent.is_nan() => assert!(raised.is_nan()),
+            (raised, sent) => assert_eq!(raised, sent),
+        }
+    }
+    // A string value stays itself, down to its unpaired surrogates.
+    let text = Value::Str(lua.heap_mut().intern("plain").unwrap());
+    lua.pin(text);
+    let error = lua.call(raise, &[text]).unwrap_err();
+    assert_eq!(error.message(), Some("plain"));
+
+    // A table has no Java text of its own, so Kahlua shows what its toString gives; the port's
+    // rendering is its own, but it must still be a message and not a debug dump.
+    let table = Value::Table(lua.heap_mut().new_table().unwrap());
+    lua.pin(table);
+    let error = lua.call(raise, &[table]).unwrap_err();
+    assert!(
+        error.message().is_some_and(|message| message.starts_with("table 0x")),
+        "{error}"
+    );
+    assert_eq!(error.value, table);
 }
 
 #[test]

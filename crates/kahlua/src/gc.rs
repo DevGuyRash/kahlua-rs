@@ -74,6 +74,10 @@ impl Vm {
                     gray.extend(co.open.iter().map(|&(_, reference)| Edge::Upvalue(reference)));
                 }
                 Edge::Value(Value::Userdata(reference)) if heap.userdata.mark(reference.into()) => {
+                    gray.extend(
+                        heap.userdata_metatable(reference)
+                            .map(|table| Edge::Value(Value::Table(table))),
+                    );
                     gray.extend(heap.userdata_slots(reference).iter().copied().map(Edge::Value));
                 }
                 Edge::Proto(reference) if heap.protos.mark(reference.into()) => {

@@ -1,6 +1,5 @@
 use crate::{
     Ctx, Error, Lua, NativeFn, Ret, Value,
-    number::parse_number,
     vm::{Name, NativeCode},
 };
 
@@ -31,7 +30,7 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
     Ok(())
 }
 
-fn require_count(ctx: &Ctx<'_>, n: usize) -> Result<(), Error> {
+pub(super) fn require_count(ctx: &Ctx<'_>, n: usize) -> Result<(), Error> {
     if ctx.nargs() < n {
         Err(Error::runtime("Not enough arguments"))
     } else {
@@ -115,7 +114,8 @@ fn tonumber(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
             return Err(Error::runtime("base out of range"));
         }
         let text = text.ok_or_else(|| ctx.vm.cast_error(arg, "java.lang.String"))?;
-        parse_number(&ctx.heap().string(text).to_utf8_lossy(), radix as u32)
+        let units: Vec<u16> = ctx.heap().string(text).units().collect();
+        kahlua_java::tonumber(&units, radix as u32)
     };
     result(ctx, value.map_or(Value::Nil, Value::Number))
 }
