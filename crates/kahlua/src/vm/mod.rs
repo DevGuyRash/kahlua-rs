@@ -163,8 +163,10 @@ impl Coroutine {
 }
 
 const OPEN_UPVALUE_BYTES: usize = size_of::<(usize, UpRef)>();
-const MAX_STACK: usize = 1000;
-const MAX_FRAMES: usize = 100;
+/// `KahluaThread.MAX_STACK` and the 100 frames `Coroutine.java` grows its call frame array to: the defaults a
+/// state starts with. A host that embeds a Kahlua with other limits raises them with `Lua::set_call_limits`.
+pub(crate) const MAX_STACK: usize = 1000;
+pub(crate) const MAX_FRAMES: usize = 100;
 const MAX_NATIVE_DEPTH: usize = 200;
 
 pub(crate) struct Vm {
@@ -184,6 +186,9 @@ pub(crate) struct Vm {
     pub bytecode_loader: Option<crate::BytecodeLoader>,
     pub interrupt: Arc<AtomicBool>,
     pub instruction_limit: Option<u64>,
+    /// How deep the Lua call frames may go and how many registers one coroutine's stack may hold.
+    pub max_frames: usize,
+    pub max_stack: usize,
     pub(crate) remaining: u64,
     pub(crate) native_depth: usize,
     /// The arguments of the native-to-Lua calls now in flight. `push_call` keeps only the parameters
@@ -220,7 +225,7 @@ impl Vm {
     }
 
     fn stack_resize(&mut self, len: usize) -> Result<(), Error> {
-        if len > MAX_STACK {
+        if len > self.max_stack {
             return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
         }
         let old_len = self.active().stack.len();
