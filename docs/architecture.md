@@ -114,3 +114,6 @@ Agreed with a downstream lab that runs kahlua-rs for Project Zomboid mods. None 
 - Profiles: `Profile::Kahlua2` (upstream) and `kahlua_pz::profile(game_dir)`, which names the Build 42 version it was checked against.
 - The game's Kahlua as judge: `kahlua_pz::reference::command(...) -> std::process::Command` runs `tools/reference/ReferenceRunner.java` in the game's own JVM. The caller runs that command under its own machine guard.
 - Minimum Rust version: 1.85, checked with that toolchain.
+- `WorkerResult` also carries each worker's wall time and instruction count.
+- The `kahlua` binary's exit codes: 0 passed, 1 a script error, 2 a limit hit (instructions, memory or interrupt), 3 a panic.
+- Parity and bake-off checks each report `PASSED`, `FAILED`, `NOT RUN` or `STOPPED`. A run the machine guard stopped is `STOPPED`, never a mismatch.
