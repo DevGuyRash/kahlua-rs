@@ -11,6 +11,9 @@ pub(super) enum Args<'a> {
     Stack(usize, usize),
 }
 
+/// `false`, the error value, the trace and the exception: pcall's four results.
+const PCALL_RESULTS: usize = 4;
+
 #[derive(Clone, Copy)]
 pub(super) enum CallStyle {
     Direct,
@@ -50,6 +53,10 @@ impl Vm {
         let depth = self.active().frames.len();
         let start = self.active().stack.len();
         self.native_depth += 1;
+        // The callee keeps only the parameters it declares, so root the whole slice: a caller may
+        // hold a value it passed, and the callee may reach a safe point.
+        let anchor = self.pending_args.len();
+        self.pending_args.extend_from_slice(args);
         let result = self
             .start_call(fun, Args::Slice(args), ReturnTo::Boundary, style)
             .and_then(|()| self.run(co, depth));
@@ -59,6 +66,7 @@ impl Vm {
             }
             self.active().stack[start..].to_vec()
         });
+        self.pending_args.truncate(anchor);
         self.native_depth -= 1;
         self.stack_truncate(start);
         result
@@ -306,6 +314,12 @@ impl Vm {
                 }
             }
             NativeCode::ProtectedCall => {
+                // Kahlua writes pcall's four results into a stack it has already grown
+                // (KahluaThread.java:1232–1236), so catching cannot fail for want of room. Reserve
+                // them before the call: a limit met here is pcall's own failure to start, which is
+                // what Kahlua would raise, not an error escaping the pcall that should catch it.
+                let reserved = (frame.start + PCALL_RESULTS).max(self.active().stack.len());
+                self.stack_resize(reserved)?;
                 self.active_mut().frames.last_mut().unwrap().kind = FrameKind::Protected;
                 let fun = self.active().stack.get(frame.base).copied().unwrap_or(Value::Nil);
                 self.start_call(
@@ -340,24 +354,49 @@ impl Vm {
         self.active_mut().frames.last_mut().unwrap().kind = FrameKind::Resume;
         self.current = co;
         self.active_mut().parent = Some(parent);
-        if let Some(entry) = self.active_mut().entry.take() {
-            self.start_call(
+        // CoroutineLib.java:118–121 makes room for the arguments in the resumer's own frame, so a
+        // failure to make room is raised in the resumer and the coroutine stays suspended. Making
+        // room is the only step that can fail, and nothing the target holds is consumed before it
+        // has. `Some` carries the continuation of a coroutine that yielded from a native; `None`
+        // means its entry frame is already pushed.
+        let made_room = if let Some(entry) = self.active().entry {
+            match self.start_call(
                 Value::Function(entry),
                 Args::Slice(&args),
                 ReturnTo::Boundary,
                 CallStyle::Direct,
-            )
+            ) {
+                Ok(()) => {
+                    self.active_mut().entry = None;
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            }
         } else {
             let to = self
-                .active_mut()
+                .active()
                 .suspended
-                .take()
                 .expect("suspended coroutine has a continuation");
             // The suspended native's result area was removed when it yielded.
             let start = self.active().stack.len();
-            self.stack_resize(start + args.len())?;
-            self.active_mut().stack[start..].copy_from_slice(&args);
-            self.deliver(to, start, args.len(), start)
+            match self.stack_resize(start + args.len()) {
+                Ok(()) => {
+                    self.active_mut().suspended = None;
+                    self.active_mut().stack[start..].copy_from_slice(&args);
+                    Ok(Some((to, start)))
+                }
+                Err(error) => Err(error),
+            }
+        };
+        match made_room {
+            Ok(None) => Ok(()),
+            Ok(Some((to, start))) => self.deliver(to, start, args.len(), start),
+            Err(error) => {
+                self.active_mut().parent = None;
+                self.current = parent;
+                self.active_mut().frames.last_mut().unwrap().kind = FrameKind::Native;
+                Err(error)
+            }
         }
     }
 

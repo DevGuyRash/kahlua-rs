@@ -46,6 +46,7 @@ impl Lua {
                 instruction_limit: None,
                 remaining: u64::MAX,
                 native_depth: 0,
+                pending_args: Vec::new(),
                 bytecode_loader: None,
                 clock: Clock::Real,
                 output: Output::default(),

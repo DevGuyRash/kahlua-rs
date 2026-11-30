@@ -20,6 +20,7 @@ impl Vm {
     pub(crate) fn collect(&mut self) {
         let mut gray = Vec::new();
         gray.extend(self.pins.values().copied().map(Edge::Value));
+        gray.extend(self.pending_args.iter().copied().map(Edge::Value));
         gray.extend(
             self.metatables
                 .iter()

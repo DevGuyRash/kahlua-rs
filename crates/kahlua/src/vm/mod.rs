@@ -179,6 +179,10 @@ pub(crate) struct Vm {
     pub instruction_limit: Option<u64>,
     pub(crate) remaining: u64,
     pub(crate) native_depth: usize,
+    /// The arguments of the native-to-Lua calls now in flight. `push_call` keeps only the parameters
+    /// the callee declares and truncates the rest, so without this root an argument a callee does
+    /// not declare would be reachable only from a Rust local while the call runs.
+    pub(crate) pending_args: Vec<Value>,
     pub clock: Clock,
     pub output: Output,
 }

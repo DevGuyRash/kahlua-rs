@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex, atomic::Ordering};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use kahlua::{Ctx, Error, Lua, Proto, Ret, TableRef, Value, ValueType};
 use kahlua_compiler::{Constant, opcode::*};
@@ -1018,6 +1021,110 @@ fn coroutine_error_stringifies_the_original_value() {
     assert_eq!(as_text(&lua, values[1]), "false");
     // Coroutine.java:251–263 and Prototype.java:145–147.
     assert_eq!(as_text(&lua, values[2]), "at error\nat fixture:3\n");
+}
+
+#[test]
+fn pcall_catches_the_error_whenever_it_got_as_far_as_calling() {
+    // Sweep the headroom a memory limit leaves. A limit tight enough to stop pcall before the call
+    // is told apart from one that lets the error escape the pcall that should have caught it by
+    // whether the callee ran at all.
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+
+    fn boom(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+        RAN.fetch_add(1, Ordering::Relaxed);
+        Err(ctx.error_str("boom"))
+    }
+
+    let mut lua = new_lua();
+    let boom = Value::Function(lua.register("boom", boom).unwrap());
+    let pcall = lua.get_global("pcall");
+    let mut caught = 0;
+    for extra in 0..400 {
+        RAN.store(0, Ordering::Relaxed);
+        lua.set_memory_limit(lua.heap().memory_used() + extra);
+        let outcome = lua.call(pcall, &[boom]);
+        lua.set_memory_limit(None);
+        if RAN.load(Ordering::Relaxed) == 0 {
+            continue;
+        }
+        let values = outcome.unwrap_or_else(|error| panic!("the error escaped pcall at +{extra}: {error}"));
+        assert_eq!(values[0], Value::Bool(false));
+        assert_eq!(as_text(&lua, values[1]), "boom");
+        caught += 1;
+    }
+    assert!(caught > 0, "no limit in the sweep let pcall reach the call");
+}
+
+#[test]
+fn a_coroutine_that_cannot_be_started_stays_suspended_and_raises_in_the_resumer() {
+    let mut lua = new_lua();
+    let lib = lua.get_global("coroutine");
+    let create = field(&mut lua, lib, "create");
+    let resume = field(&mut lua, lib, "resume");
+    let status = field(&mut lua, lib, "status");
+    // 200 registers: the entry frame needs over 3 KiB, far more than resume's own frame.
+    let mut wide = proto(vec![returned(0, 0)], vec![], 200, 0);
+    wide.max_stack_size = 200;
+    let body = load(&mut lua, wide);
+    lua.pin(body);
+    let co = lua.call(create, &[body]).unwrap()[0];
+    lua.pin(co);
+
+    lua.set_memory_limit(lua.heap().memory_used() + 1024);
+    // CoroutineLib.java:118–121 raises in the resumer, so this is an error and not `false, message`.
+    let error = lua.call(resume, &[co]).unwrap_err();
+    lua.set_memory_limit(None);
+    assert_eq!(error.message(), Some("not enough memory"));
+    let out = lua.call(status, &[co]).unwrap();
+    assert_eq!(as_text(&lua, out[0]), "suspended");
+    assert_eq!(lua.call(resume, &[co]).unwrap(), [Value::Bool(true)]);
+}
+
+#[test]
+fn every_prototype_of_a_chunk_carries_the_chunk_name() {
+    let mut lua = new_lua();
+    // The inner function indexes a nil global, so both frames reach the trace.
+    let inner = proto(
+        vec![
+            abx(OP_GETGLOBAL, 0, 0),
+            abc(OP_GETTABLE, 0, 0, BITRK + 1),
+            returned(0, 1),
+        ],
+        vec![text("absent"), text("field")],
+        1,
+        0,
+    );
+    let mut outer = proto(
+        vec![abx(OP_CLOSURE, 0, 0), abc(OP_CALL, 0, 1, 1), returned(0, 0)],
+        vec![],
+        1,
+        0,
+    );
+    outer.protos.push(Arc::new(inner));
+    let f = lua.load_proto(outer, "named").unwrap();
+    let error = lua.call(f, &[]).unwrap_err();
+    assert_eq!(error.message(), Some("attempted index of non-table: null"));
+    // Prototype.java:145–147 gives every prototype of the chunk the one name.
+    assert_eq!(error.trace, "at named:2\nat named:2\n");
+}
+
+#[test]
+fn arguments_a_native_passes_outlive_a_callee_that_declares_fewer_parameters() {
+    fn pass(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+        let table = ctx.heap().new_table()?;
+        // The callee declares no parameters, so push_call keeps none of these on the stack.
+        ctx.call(ctx.arg(1), &[Value::Table(table), Value::Bool(true)])?;
+        assert!(ctx.heap().table(table).is_empty(), "the argument was collected");
+        ctx.push(Value::Table(table))?;
+        Ok(Ret::Values(1))
+    }
+
+    let mut lua = Lua::new_bare();
+    lua.gc_stress(true);
+    let pass = Value::Function(lua.register("pass", pass).unwrap());
+    let callee = load(&mut lua, proto(vec![returned(0, 0)], vec![], 1, 0));
+    lua.pin(callee);
+    assert!(matches!(lua.call(pass, &[callee]).unwrap()[0], Value::Table(_)));
 }
 
 #[test]
