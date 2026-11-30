@@ -262,10 +262,13 @@ impl Heap {
     }
 
     pub fn rawset(&mut self, table: TableRef, key: Value, value: Value) -> Result<(), Error> {
+        // One probe serves the charge and the write: charging does not touch the table, so where
+        // the key sits is still where it sits.
+        let place = self.table(table).place(key);
         let before = self.table(table).allocation_size();
-        let cost = self.table(table).insertion_cost(key, value);
+        let cost = self.table(table).insertion_cost(&place, key, value);
         self.charge(cost)?;
-        let result = self.tables.get_mut(table.into()).rawset(key, value);
+        let result = self.tables.get_mut(table.into()).rawset_at(place, key, value);
         self.bytes -= before + cost - self.table(table).allocation_size();
         match result {
             Ok(()) => Ok(()),

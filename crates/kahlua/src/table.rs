@@ -18,29 +18,40 @@ pub(crate) enum BadSet {
     OutOfMemory,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Key {
-    Bool(bool),
-    Number(u64),
-    Str(crate::StrRef),
-    Table(TableRef),
-    Function(crate::FnRef),
-    Thread(crate::CoRef),
-    Userdata(crate::UdRef),
+/// A table key: Kahlua's own key identity, flattened to a type tag and sixty-four bits.
+///
+/// Two keys are then one comparison apart and hashing one is one round of mixing, where an enum of
+/// a reference per type costs the index a branch on the type for both. A reference's arena index
+/// identifies it on its own (a function's carries the bit that tells a native from a closure), and
+/// a key the collector has freed cannot be in a live table, since it traces every table's keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Key {
+    tag: u64,
+    bits: u64,
 }
 
 impl Key {
     fn new(value: Value) -> Option<Self> {
-        Some(match value {
+        let (tag, bits) = match value {
             Value::Nil => return None,
-            Value::Bool(v) => Self::Bool(v),
-            Value::Number(v) => Self::Number(if v.is_nan() { f64::NAN.to_bits() } else { v.to_bits() }),
-            Value::Str(v) => Self::Str(v),
-            Value::Table(v) => Self::Table(v),
-            Value::Function(v) => Self::Function(v),
-            Value::Thread(v) => Self::Thread(v),
-            Value::Userdata(v) => Self::Userdata(v),
-        })
+            Value::Bool(v) => (1, u64::from(v)),
+            // Java's `Double.equals`: 0.0 and -0.0 are different keys, and every NaN is one key.
+            Value::Number(v) => (2, if v.is_nan() { f64::NAN.to_bits() } else { v.to_bits() }),
+            Value::Str(v) => (3, u64::from(v.index)),
+            Value::Table(v) => (4, u64::from(v.index)),
+            Value::Function(v) => (5, u64::from(v.index)),
+            Value::Thread(v) => (6, u64::from(v.index)),
+            Value::Userdata(v) => (7, u64::from(v.index)),
+        };
+        Some(Self { tag, bits })
+    }
+}
+
+impl std::hash::Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // The tag is small, so spread it over the whole word before the hasher's own round of
+        // mixing, rather than paying a second round for it.
+        state.write_u64(self.bits ^ self.tag.wrapping_mul(0x9e37_79b9_7f4a_7c15));
     }
 }
 
@@ -178,6 +189,12 @@ impl Array {
     }
 }
 
+/// Where a key sits in a table, and whether it is a key a table can hold at all.
+pub(crate) struct Place {
+    key: Option<Key>,
+    at: Option<usize>,
+}
+
 /// An insertion-ordered cursor. The serial preserves its place if its last key is removed.
 #[derive(Clone, Debug, Default)]
 pub struct TableCursor {
@@ -222,15 +239,40 @@ impl Table {
             .map_or(Value::Nil, |(_, value)| value)
     }
 
+    /// Where a key sits now, found once and handed to [`Self::insertion_cost`] and
+    /// [`Self::rawset_at`] so that one write costs one probe. Charging for the write happens in
+    /// between and leaves the table alone, so the position stays good.
+    pub(crate) fn place(&self, key: Value) -> Place {
+        let key = Key::new(key);
+        let at = match (&self.array, key) {
+            (Some(_), _) | (_, None) => None,
+            (None, Some(key)) => self.positions.get(&key).copied(),
+        };
+        Place { key, at }
+    }
+
+    /// Finds the place and writes in one step, and the same for the charge. The heap charges for a
+    /// write between the two, so it calls them separately; these tests do not.
+    #[cfg(test)]
     pub(crate) fn rawset(&mut self, key: Value, value: Value) -> Result<(), BadSet> {
+        self.rawset_at(self.place(key), key, value)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cost(&self, key: Value, value: Value) -> usize {
+        self.insertion_cost(&self.place(key), key, value)
+    }
+
+    pub(crate) fn rawset_at(&mut self, place: Place, key: Value, value: Value) -> Result<(), BadSet> {
         if let Some(array) = &mut self.array {
             return array.rawset(key, value);
         }
-        let Some(index_key) = Key::new(key) else {
+        let Some(index_key) = place.key else {
             return Err(BadSet::NilKey);
         };
         if value.is_nil() {
-            if let Some(i) = self.positions.remove(&index_key) {
+            if let Some(i) = place.at {
+                self.positions.remove(&index_key);
                 self.entries[i].pair = None;
                 self.tombstones += 1;
                 if self.tombstones > self.positions.len() {
@@ -242,7 +284,7 @@ impl Table {
                     self.version += 1;
                 }
             }
-        } else if let Some(&i) = self.positions.get(&index_key) {
+        } else if let Some(i) = place.at {
             self.entries[i].pair = Some((key, value));
         } else {
             self.serial += 1;
@@ -262,15 +304,15 @@ impl Table {
         }
     }
 
-    /// What [`Self::rawset`] is about to allocate, charged before it runs so a memory limit bounds
-    /// the table rather than the allocator.
-    pub(crate) fn insertion_cost(&self, key: Value, value: Value) -> usize {
+    /// What a `rawset` at this place is about to allocate, charged before it runs so a memory limit
+    /// bounds the table rather than the allocator.
+    pub(crate) fn insertion_cost(&self, place: &Place, key: Value, value: Value) -> usize {
         if let Some(array) = &self.array {
             return array
                 .growth(key, value)
                 .map_or(0, |slots| (slots - array.data.len()) * size_of::<Value>());
         }
-        if !value.is_nil() && self.rawget(key).is_nil() {
+        if !value.is_nil() && place.at.is_none() {
             size_of::<Entry>() + size_of::<(Key, usize)>()
         } else {
             0
@@ -486,12 +528,12 @@ mod tests {
     #[test]
     fn an_array_grows_to_twice_the_index_it_was_given() {
         let mut array = Table::new_array();
-        assert_eq!(array.insertion_cost(n(16), n(1)), 0);
-        assert_eq!(array.insertion_cost(n(17), n(1)), 17 * size_of::<Value>());
+        assert_eq!(array.cost(n(16), n(1)), 0);
+        assert_eq!(array.cost(n(17), n(1)), 17 * size_of::<Value>());
         // A nil never grows the array, whatever index it is given.
-        assert_eq!(array.insertion_cost(n(400), Value::Nil), 0);
+        assert_eq!(array.cost(n(400), Value::Nil), 0);
         array.rawset(n(400), n(1)).unwrap();
         assert_eq!(array.allocation_size(), 799 * size_of::<Value>());
-        assert_eq!(array.insertion_cost(n(400), n(2)), 0);
+        assert_eq!(array.cost(n(400), n(2)), 0);
     }
 }
