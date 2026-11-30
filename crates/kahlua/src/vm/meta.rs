@@ -67,8 +67,41 @@ impl Vm {
         match value {
             Value::Table(table) => self.heap.table(table).metatable(),
             Value::Nil => None,
+            // KahluaThread.java:1161–1163 looks a non-table object's metatable up in the
+            // environment's `__classmetatables`, keyed by its Java class; a host userdata is keyed
+            // by the class name it was created with.
+            Value::Userdata(reference) => self
+                .heap
+                .userdata_class(reference)
+                .and_then(|class| self.class_metatable(class))
+                .or(self.metatables[value.kind() as usize]),
             _ => self.metatables[value.kind() as usize],
         }
+    }
+
+    fn class_metatable(&self, class: crate::StrRef) -> Option<TableRef> {
+        let classes = self
+            .heap
+            .rawget(self.environment(), Value::Str(self.name(Name::ClassMetatables)));
+        match classes {
+            Value::Table(classes) => match self.heap.rawget(classes, Value::Str(class)) {
+                Value::Table(metatable) => Some(metatable),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The environment's `__classmetatables`, made on demand as `KahluaUtil.getClassMetatables` does.
+    pub(crate) fn class_metatables(&mut self) -> Result<TableRef, Error> {
+        let env = self.environment();
+        let key = Value::Str(self.name(Name::ClassMetatables));
+        if let Value::Table(table) = self.heap.rawget(env, key) {
+            return Ok(table);
+        }
+        let table = self.heap.new_table()?;
+        self.heap.rawset(env, key, Value::Table(table))?;
+        Ok(table)
     }
 
     pub(crate) fn set_type_metatable(&mut self, kind: ValueType, table: Option<TableRef>) {

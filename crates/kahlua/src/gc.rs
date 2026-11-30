@@ -74,9 +74,7 @@ impl Vm {
                     gray.extend(co.open.iter().map(|&(_, reference)| Edge::Upvalue(reference)));
                 }
                 Edge::Value(Value::Userdata(reference)) if heap.userdata.mark(reference.into()) => {
-                    if let Some(error) = heap.userdata::<crate::Error>(reference) {
-                        gray.push(Edge::Value(error.value));
-                    }
+                    gray.extend(heap.userdata_slots(reference).iter().copied().map(Edge::Value));
                 }
                 Edge::Proto(reference) if heap.protos.mark(reference.into()) => {
                     let proto = heap.protos.get(reference.into());

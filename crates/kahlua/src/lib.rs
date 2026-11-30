@@ -16,7 +16,7 @@ mod value;
 mod vm;
 
 pub use clock::Clock;
-pub use error::Error;
+pub use error::{Error, ErrorKind};
 pub use heap::Heap;
 pub use kahlua_compiler::Proto;
 pub use lua::{BytecodeLoader, Lua, Pin};

@@ -5,7 +5,7 @@ use kahlua_compiler::opcode::*;
 use super::{
     Ctx, Frame, FrameKind, MAX_FRAMES, MAX_NATIVE_DEPTH, MAX_STACK, NativeCode, Ret, ReturnTo, UpValue, Vm, meta::Name,
 };
-use crate::{CoRef, Error, FnRef, Value, heap::OUT_OF_MEMORY, value::ProtoRef};
+use crate::{CoRef, Error, ErrorKind, FnRef, Value, heap::OUT_OF_MEMORY, value::ProtoRef};
 
 #[derive(Clone, Copy)]
 pub(super) enum Args<'a> {
@@ -46,7 +46,7 @@ impl Vm {
         style: CallStyle,
     ) -> Result<Vec<Value>, Error> {
         if self.native_depth == MAX_NATIVE_DEPTH {
-            return Err(Error::runtime("stack overflow"));
+            return Err(Error::of(ErrorKind::StackOverflow, "stack overflow"));
         }
         let co = self.current;
         let depth = self.active().frames.len();
@@ -73,10 +73,10 @@ impl Vm {
 
     fn checkpoint(&self) -> Result<(), Error> {
         if self.interrupt.load(Ordering::Relaxed) {
-            return Err(Error::runtime("interrupted"));
+            return Err(Error::of(ErrorKind::Interrupt, "interrupted"));
         }
         if self.instruction_limit.is_some() && self.remaining == 0 {
-            return Err(Error::runtime("instruction limit exceeded"));
+            return Err(Error::of(ErrorKind::InstructionLimit, "instruction limit exceeded"));
         }
         Ok(())
     }
@@ -151,7 +151,7 @@ impl Vm {
         let base = start + extras;
         let end = base + registers;
         if end > MAX_STACK || (!replacing && self.active().frames.len() >= MAX_FRAMES) {
-            return Err(Error::runtime("Stack overflow"));
+            return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
         }
 
         let old_len = self.active().stack.len();
@@ -262,10 +262,14 @@ impl Vm {
                         let value = self.error_value(&error);
                         let trace = self.trace_value(&error);
                         Self::render_trace_prefix(&mut error);
-                        let bytes = error.trace.len() + error.message.as_ref().map_or(0, String::len);
+                        let bytes = error.traceback.len() + error.message.as_ref().map_or(0, String::len);
                         let exception = self
                             .heap
                             .new_userdata_with_size(error, bytes)
+                            .and_then(|exception| {
+                                self.heap.set_userdata_slots(exception, vec![value])?;
+                                Ok(exception)
+                            })
                             .map_or(Value::Nil, Value::Userdata);
                         match self.finish_slice(&[Value::Bool(false), value, trace, exception]) {
                             Ok(()) => break,
@@ -275,7 +279,7 @@ impl Vm {
                             }
                         }
                     }
-                    self.append_trace(&mut error.trace, frame);
+                    self.unwound(&mut error, frame);
                     self.pop_frame();
                     self.stack_truncate(frame.start);
                 }
@@ -509,17 +513,31 @@ impl Vm {
         self.heap.intern(&message).map_or(self.oom, Value::Str)
     }
 
+    /// Records a frame the error is unwinding through: the trace line, and the chunk and line of
+    /// the innermost Lua frame, which is the position a host reports.
+    fn unwound(&self, error: &mut Error, frame: Frame) {
+        self.append_trace(&mut error.traceback, frame);
+        if error.chunk.is_some() || frame.function.is_native() {
+            return;
+        }
+        let proto = self.heap.protos.get(self.heap.closure(frame.function).proto.into());
+        if let Some(&line) = frame.pc.checked_sub(1).and_then(|pc| proto.lines.get(pc)) {
+            error.chunk = Some(proto.source.to_string());
+            error.line = Some(line);
+        }
+    }
+
     fn trace_value(&mut self, error: &Error) -> Value {
         let Some(prefix) = &error.trace_prefix else {
-            return self.heap.intern(&error.trace).map_or(self.empty, Value::Str);
+            return self.heap.intern(&error.traceback).map_or(self.empty, Value::Str);
         };
         // The prefix comes from Lua, so charge the buffer before building it. Rendering a trace must
         // not fail, so a limit reached here gives the empty trace Kahlua gives for a missing one.
-        let bytes = (prefix.len() + error.trace.len()) * size_of::<u16>();
+        let bytes = (prefix.len() + error.traceback.len()) * size_of::<u16>();
         if self.heap.charge(bytes).is_err() {
             return self.empty;
         }
-        let units: Vec<_> = prefix.iter().copied().chain(error.trace.encode_utf16()).collect();
+        let units: Vec<_> = prefix.iter().copied().chain(error.traceback.encode_utf16()).collect();
         let value = self.heap.intern_units(&units).map_or(self.empty, Value::Str);
         self.heap.release(bytes);
         value
@@ -531,7 +549,7 @@ impl Vm {
             let text: String = char::decode_utf16(prefix.iter().copied())
                 .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
                 .collect();
-            error.trace.insert_str(0, &text);
+            error.traceback.insert_str(0, &text);
         }
     }
 

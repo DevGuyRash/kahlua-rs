@@ -2,7 +2,31 @@ use std::fmt;
 
 use crate::Value;
 
-/// Errors keep an explicitly thrown Lua value and the Kahlua stack trace.
+/// What stopped the program. Hosts switch on this instead of matching message text.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ErrorKind {
+    /// A Lua error: `error`, a failed operation, or a value a script raised.
+    #[default]
+    Runtime,
+    /// The compiler rejected the source.
+    Syntax,
+    /// An allocation would have passed the memory limit.
+    Memory,
+    /// The instruction limit ran out.
+    InstructionLimit,
+    /// The interrupt flag was raised.
+    Interrupt,
+    /// A call nested deeper than the VM allows.
+    StackOverflow,
+    /// A worker panicked, and the pool reported the panic as that worker's error.
+    Panic,
+}
+
+/// A failure on its way out of the VM.
+///
+/// `message` is `None` only while a script's own non-string value is unwinding, and `value` holds it
+/// then. `chunk` and `line` name the innermost Lua frame the error passed through, so a host has the
+/// position without parsing the traceback. Both are `None` for an error that never left a native.
 ///
 /// The trace prefix is `error`'s second argument (`BaseLib.java:282–289`), owned as the UTF-16 units
 /// Kahlua's `String` holds. A heap reference would not do: an error travels out of `Ctx::call`
@@ -10,31 +34,45 @@ use crate::Value;
 /// string.
 #[derive(Clone, Debug)]
 pub struct Error {
+    pub kind: ErrorKind,
+    pub chunk: Option<String>,
+    pub line: Option<u32>,
+    pub message: Option<String>,
+    pub traceback: String,
     pub value: Value,
-    pub trace: String,
-    pub(crate) message: Option<String>,
     pub(crate) trace_prefix: Option<Box<[u16]>>,
 }
 
 impl Error {
     pub fn runtime(message: impl Into<String>) -> Self {
+        Self::of(ErrorKind::Runtime, message)
+    }
+
+    pub(crate) fn of(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
-            value: Value::Nil,
+            kind,
             message: Some(message.into()),
-            trace: String::new(),
-            trace_prefix: None,
+            ..Self::blank()
         }
     }
 
     pub fn raised(value: Value) -> Self {
+        Self { value, ..Self::blank() }
+    }
+
+    fn blank() -> Self {
         Self {
-            value,
+            kind: ErrorKind::Runtime,
+            chunk: None,
+            line: None,
             message: None,
-            trace: String::new(),
+            traceback: String::new(),
+            value: Value::Nil,
             trace_prefix: None,
         }
     }
 
+    /// The message as a borrow. Same as `self.message.as_deref()`.
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
     }
@@ -47,8 +85,8 @@ impl fmt::Display for Error {
         } else {
             write!(f, "{:?}", self.value)?;
         }
-        if !self.trace.is_empty() {
-            write!(f, "\n{}", self.trace)?;
+        if !self.traceback.is_empty() {
+            write!(f, "\n{}", self.traceback)?;
         }
         Ok(())
     }

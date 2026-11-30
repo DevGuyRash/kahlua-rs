@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    Clock, Error, FnRef, Heap, TableRef, Value,
+    Clock, Error, ErrorKind, FnRef, Heap, TableRef, Value,
     output::Output,
     value::{CoRef, ProtoRef, UpRef},
 };
@@ -211,7 +211,7 @@ impl Vm {
 
     fn stack_resize(&mut self, len: usize) -> Result<(), Error> {
         if len > MAX_STACK {
-            return Err(Error::runtime("Stack overflow"));
+            return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
         }
         let old_len = self.active().stack.len();
         self.heap.charge(len.saturating_sub(old_len) * size_of::<Value>())?;

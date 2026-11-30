@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use kahlua::{Ctx, Error, Lua, Proto, Ret, TableRef, Value, ValueType};
+use kahlua::{Ctx, Error, ErrorKind, Lua, Proto, Ret, TableRef, Value, ValueType};
 use kahlua_compiler::{Constant, opcode::*};
 
 fn new_lua() -> Lua {
@@ -770,9 +770,9 @@ fn function_environment_and_instruction_interrupt_limits() {
         Some("instruction limit exceeded")
     );
     lua.set_instruction_limit(None);
-    lua.interrupt_flag().store(true, Ordering::Relaxed);
+    lua.interrupt_handle().store(true, Ordering::Relaxed);
     assert_eq!(lua.call(loop_, &[]).unwrap_err().message(), Some("interrupted"));
-    lua.interrupt_flag().store(false, Ordering::Relaxed);
+    lua.interrupt_handle().store(false, Ordering::Relaxed);
     assert_eq!(lua.call(f, &[]).unwrap(), [Value::Number(7.0)]);
 }
 
@@ -860,7 +860,7 @@ fn interruption_is_observed_at_a_backward_jump_inside_a_call() {
     }
     let mut lua = new_lua();
     let arm = Value::Function(lua.register("arm", interrupt).unwrap());
-    let flag = lua.interrupt_flag();
+    let flag = lua.interrupt_handle();
     let userdata = Value::Userdata(lua.heap_mut().new_userdata(flag.clone()).unwrap());
     let f = load(
         &mut lua,
@@ -1120,7 +1120,7 @@ fn every_prototype_of_a_chunk_carries_the_chunk_name() {
     let error = lua.call(f, &[]).unwrap_err();
     assert_eq!(error.message(), Some("attempted index of non-table: null"));
     // Prototype.java:145–147 gives every prototype of the chunk the one name.
-    assert_eq!(error.trace, "at named:2\nat named:2\n");
+    assert_eq!(error.traceback, "at named:2\nat named:2\n");
 }
 
 #[test]
@@ -1170,6 +1170,158 @@ fn a_concat_charges_its_buffer_before_building_it() {
     lua.set_memory_limit(used + 32768);
     assert_eq!(lua.call(f, &[piece, piece]).unwrap(), [whole]);
     lua.set_memory_limit(None);
+}
+
+#[test]
+fn the_embedding_api_builds_values_classes_and_host_objects() {
+    fn kept(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+        // self is argument one; the counter lives in the host object, the table in its slot.
+        let Value::Userdata(object) = ctx.arg(1) else {
+            panic!("expected the host object")
+        };
+        let counter = *ctx.heap().userdata::<u32>(object).expect("a counted host object");
+        *ctx.heap().userdata_mut::<u32>(object).unwrap() = counter + 1;
+        let held = ctx.heap().userdata_slots(object)[0];
+        ctx.push(Value::Number(f64::from(counter)))?;
+        ctx.push(held)?;
+        Ok(Ret::Values(2))
+    }
+
+    fn upvalue(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+        ctx.push(ctx.upvalue(0))?;
+        Ok(Ret::Values(1))
+    }
+
+    let mut lua = new_lua();
+    assert_eq!(lua.memory_used(), lua.heap().memory_used());
+
+    // set_global and remove_global
+    lua.set_global("gone", Value::Bool(true)).unwrap();
+    lua.remove_global("gone").unwrap();
+    lua.remove_global("never interned").unwrap();
+    assert_eq!(lua.get_global("gone"), Value::Nil);
+
+    // create_table, create_function, create_closure. What the host keeps, the host pins.
+    let table = lua.create_table().unwrap();
+    lua.pin(Value::Table(table));
+    let plain = Value::Function(lua.create_function("plain", upvalue).unwrap());
+    lua.pin(plain);
+    let closed = Value::Function(lua.create_closure("closed", upvalue, &[Value::Table(table)]).unwrap());
+    lua.pin(closed);
+    assert_eq!(lua.call(plain, &[]).unwrap(), [Value::Nil]);
+    assert_eq!(lua.call(closed, &[]).unwrap(), [Value::Table(table)]);
+
+    // register_class and create_userdata: the methods are reached through the class metatable.
+    let class = lua.register_class("Counter", &[("kept", kept)]).unwrap();
+    let object = lua.create_userdata("Counter", Box::new(7u32)).unwrap();
+    lua.heap_mut()
+        .set_userdata_slots(object, vec![Value::Table(table)])
+        .unwrap();
+    let object = Value::Userdata(object);
+    lua.pin(object);
+    lua.pin(Value::Table(class));
+    // KahluaUtil.java:109–111 keys the metatable by class in the environment.
+    let classes = lua.get_global("__classmetatables");
+    assert_eq!(field(&mut lua, classes, "Counter"), Value::Table(class));
+
+    // SELF then CALL: object:kept()
+    let call = load(
+        &mut lua,
+        proto(
+            vec![abc(OP_SELF, 1, 0, BITRK), abc(OP_CALL, 1, 2, 3), returned(1, 2)],
+            vec![text("kept")],
+            4,
+            1,
+        ),
+    );
+    lua.pin(call);
+    lua.gc_collect();
+    assert_eq!(
+        lua.call(call, &[object]).unwrap(),
+        [Value::Number(7.0), Value::Table(table)]
+    );
+    // The slot kept the table alive through the collection, with no pin of its own.
+    assert_eq!(
+        lua.call(call, &[object]).unwrap(),
+        [Value::Number(8.0), Value::Table(table)]
+    );
+}
+
+#[test]
+fn a_native_anchors_a_value_in_its_result_area_across_calls() {
+    fn anchored(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+        ctx.push(Value::Nil)?;
+        for round in 0..4 {
+            let fresh = Value::Table(ctx.heap().new_table()?);
+            ctx.replace_pushed(0, fresh)?;
+            ctx.call(ctx.arg(1), &[])?;
+            let Value::Table(kept) = ctx.pushed_at(0) else {
+                panic!("round {round} lost the anchored table")
+            };
+            assert!(ctx.heap().table(kept).is_empty());
+            assert_eq!(ctx.pushed(), 1, "the result area grew");
+        }
+        assert!(ctx.replace_pushed(1, Value::Nil).is_err());
+        ctx.set_pushed(0)?;
+        Ok(Ret::Values(0))
+    }
+
+    let mut lua = Lua::new_bare();
+    lua.gc_stress(true);
+    let anchored = Value::Function(lua.register("anchored", anchored).unwrap());
+    let callee = load(&mut lua, proto(vec![returned(0, 0)], vec![], 1, 0));
+    lua.pin(callee);
+    assert_eq!(lua.call(anchored, &[callee]).unwrap(), []);
+}
+
+#[test]
+fn errors_carry_their_kind_and_the_innermost_lua_position() {
+    let mut lua = new_lua();
+    let f = lua
+        .load_proto(
+            proto(
+                vec![
+                    abx(OP_GETGLOBAL, 0, 0),
+                    abc(OP_GETTABLE, 0, 0, BITRK + 1),
+                    returned(0, 1),
+                ],
+                vec![text("absent"), text("field")],
+                1,
+                0,
+            ),
+            "where.lua",
+        )
+        .unwrap();
+    lua.pin(f);
+    let error = lua.call(f, &[]).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Runtime);
+    assert_eq!(error.chunk.as_deref(), Some("where.lua"));
+    assert_eq!(error.line, Some(2));
+
+    let spin = load(&mut lua, proto(vec![asbx(OP_JMP, 0, -1)], vec![], 1, 0));
+    lua.pin(spin);
+    lua.set_instruction_limit(10);
+    assert_eq!(lua.call(spin, &[]).unwrap_err().kind, ErrorKind::InstructionLimit);
+    lua.set_instruction_limit(None);
+    lua.interrupt_handle().store(true, Ordering::Relaxed);
+    assert_eq!(lua.call(spin, &[]).unwrap_err().kind, ErrorKind::Interrupt);
+    lua.interrupt_handle().store(false, Ordering::Relaxed);
+
+    lua.set_memory_limit(lua.memory_used());
+    assert_eq!(lua.call(f, &[]).unwrap_err().kind, ErrorKind::Memory);
+    lua.set_memory_limit(None);
+
+    let deep = load(
+        &mut lua,
+        proto(
+            vec![abx(OP_GETGLOBAL, 0, 0), abc(OP_CALL, 0, 1, 1), returned(0, 0)],
+            vec![text("deep")],
+            1,
+            0,
+        ),
+    );
+    lua.set_global("deep", deep).unwrap();
+    assert_eq!(lua.call(deep, &[]).unwrap_err().kind, ErrorKind::StackOverflow);
 }
 
 #[test]
@@ -1239,9 +1391,9 @@ fn a_native_can_rethrow_an_error_after_calling_back_into_lua() {
     assert_eq!(as_text(&lua, error.value), "x");
     // BaseLib.java:282–289 puts the prefix in front of the frames the error unwound through.
     assert!(
-        error.trace.starts_with("a1at error\n"),
+        error.traceback.starts_with("a1at error\n"),
         "unexpected trace: {:?}",
-        error.trace
+        error.traceback
     );
 }
 
