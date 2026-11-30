@@ -1,3 +1,7 @@
+/// An upper bound on the UTF-16 units a number prints as: Java's longest `Double.toString` output
+/// is `-1.2345678901234567E-308`, 24 units, and Kahlua's long form is shorter still.
+pub(crate) const MAX_NUMBER_UNITS: usize = 32;
+
 // Temporary stand-ins until kahlua-java supplies Java's floating-point text conversions.
 pub(crate) fn number_to_string(n: f64) -> String {
     if n.is_nan() {

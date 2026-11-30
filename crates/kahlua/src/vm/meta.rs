@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     Error, TableRef, Value, ValueType,
-    number::{number_to_string, parse_number},
+    number::{MAX_NUMBER_UNITS, number_to_string, parse_number},
 };
 
 const MAX_INDEX_RECURSION: usize = 100;
@@ -215,15 +215,14 @@ impl Vm {
                 next -= 1;
             }
             if next < upper {
-                let mut units = Vec::new();
-                for value in self.active().stack[next..upper].iter().copied().chain([result]) {
-                    match value {
-                        Value::Str(s) => units.extend(self.heap.string(s).units()),
-                        Value::Number(n) => units.extend(number_to_string(n).encode_utf16()),
-                        _ => unreachable!(),
-                    }
-                }
-                result = Value::Str(self.heap.intern_units(&units)?);
+                // The join buffer is real allocation sized by Lua input, so a memory limit has to
+                // bound it before it is built: under a limit L, `s = s .. s` with `#s` near L/2
+                // would otherwise build about 2L bytes of uncharged scratch before failing.
+                let bytes = self.join_bytes(next, upper, result);
+                self.heap.charge(bytes)?;
+                let joined = self.join(next, upper, result, bytes / size_of::<u16>());
+                self.heap.release(bytes);
+                result = Value::Str(joined?);
             }
         }
         if next == first {
@@ -253,6 +252,33 @@ impl Vm {
 
     fn raw_concat(value: Value) -> bool {
         matches!(value, Value::Str(_) | Value::Number(_))
+    }
+
+    /// An upper bound, in bytes, on the buffer [`Self::join`] will build.
+    fn join_bytes(&self, next: usize, upper: usize, result: Value) -> usize {
+        self.active().stack[next..upper]
+            .iter()
+            .copied()
+            .chain([result])
+            .map(|value| match value {
+                Value::Str(string) => self.heap.string(string).len(),
+                _ => MAX_NUMBER_UNITS,
+            })
+            .sum::<usize>()
+            * size_of::<u16>()
+    }
+
+    /// Folds a run of strings and numbers into one interned string, as Kahlua's `StringBuffer` does.
+    fn join(&mut self, next: usize, upper: usize, result: Value, units: usize) -> Result<crate::StrRef, Error> {
+        let mut buffer = Vec::with_capacity(units);
+        for value in self.active().stack[next..upper].iter().copied().chain([result]) {
+            match value {
+                Value::Str(string) => buffer.extend(self.heap.string(string).units()),
+                Value::Number(number) => buffer.extend(number_to_string(number).encode_utf16()),
+                _ => unreachable!("only strings and numbers fold without a metamethod"),
+            }
+        }
+        self.heap.intern_units(&buffer)
     }
 
     pub(crate) fn java_string(&self, value: Value, lua_nil: bool) -> String {

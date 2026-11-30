@@ -487,8 +487,16 @@ impl Vm {
         let Some(prefix) = &error.trace_prefix else {
             return self.heap.intern(&error.trace).map_or(self.empty, Value::Str);
         };
+        // The prefix comes from Lua, so charge the buffer before building it. Rendering a trace must
+        // not fail, so a limit reached here gives the empty trace Kahlua gives for a missing one.
+        let bytes = (prefix.len() + error.trace.len()) * size_of::<u16>();
+        if self.heap.charge(bytes).is_err() {
+            return self.empty;
+        }
         let units: Vec<_> = prefix.iter().copied().chain(error.trace.encode_utf16()).collect();
-        self.heap.intern_units(&units).map_or(self.empty, Value::Str)
+        let value = self.heap.intern_units(&units).map_or(self.empty, Value::Str);
+        self.heap.release(bytes);
+        value
     }
 
     /// Renders the prefix into the trace, as Kahlua's `Coroutine.stackTrace` already holds it.

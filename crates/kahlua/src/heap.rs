@@ -199,6 +199,14 @@ impl Heap {
         Ok(())
     }
 
+    /// Gives back a charge taken for a temporary buffer that has now been freed.
+    ///
+    /// A buffer whose size comes from Lua input is charged before it is built, so that a memory
+    /// limit bounds what the process really allocates and not only what the heap keeps.
+    pub(crate) fn release(&mut self, bytes: usize) {
+        self.bytes -= bytes;
+    }
+
     pub fn intern(&mut self, text: &str) -> Result<StrRef, Error> {
         self.intern_units(&text.encode_utf16().collect::<Vec<_>>())
     }

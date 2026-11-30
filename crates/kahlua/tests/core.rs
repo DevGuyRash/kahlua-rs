@@ -1021,6 +1021,36 @@ fn coroutine_error_stringifies_the_original_value() {
 }
 
 #[test]
+fn a_concat_charges_its_buffer_before_building_it() {
+    let mut lua = new_lua();
+    // Both halves and the whole result are interned and pinned up front, so interning the result
+    // charges nothing: only the join buffer can meet the limit. Before the buffer was charged, this
+    // concat succeeded under any limit at all.
+    let half = "x".repeat(4096);
+    let piece = string(&mut lua, &half);
+    lua.pin(piece);
+    let whole = string(&mut lua, &half.repeat(2));
+    lua.pin(whole);
+    let f = load(
+        &mut lua,
+        proto(vec![abc(OP_CONCAT, 0, 0, 1), returned(0, 1)], vec![], 2, 2),
+    );
+    lua.pin(f);
+    assert_eq!(lua.call(f, &[piece, piece]).unwrap(), [whole]);
+
+    // The buffer needs 8192 UTF-16 units, 16 KiB; the frame it runs in needs under a hundred bytes.
+    // Room for the frame but not the buffer fails; room for both does not, so it is the buffer's
+    // size that decides and not some other allocation.
+    let used = lua.heap().memory_used();
+    lua.set_memory_limit(used + 4096);
+    let error = lua.call(f, &[piece, piece]).unwrap_err();
+    assert_eq!(error.message(), Some("not enough memory"));
+    lua.set_memory_limit(used + 32768);
+    assert_eq!(lua.call(f, &[piece, piece]).unwrap(), [whole]);
+    lua.set_memory_limit(None);
+}
+
+#[test]
 fn print_goes_to_the_output_sink_with_tabs_between_tostring_results() {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let mut lua = new_lua();
