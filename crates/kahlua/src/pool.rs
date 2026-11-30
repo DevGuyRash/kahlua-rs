@@ -81,34 +81,19 @@ where
                 })
             })
             .collect();
+        // A worker catches its own panic, so a thread that ends in one did so outside the worker.
         threads
             .into_iter()
-            .enumerate()
-            .map(|(index, thread)| {
-                thread
-                    .join()
-                    .unwrap_or_else(|payload| WorkerResult {
-                        lines: Vec::new(),
-                        error: Some(panic_error(&*payload)),
-                        wall_time: Duration::ZERO,
-                        instructions: 0,
-                    })
-                    .tagged(index)
+            .map(|thread| {
+                thread.join().unwrap_or_else(|payload| WorkerResult {
+                    lines: Vec::new(),
+                    error: Some(panic_error(&*payload)),
+                    wall_time: Duration::ZERO,
+                    instructions: 0,
+                })
             })
             .collect()
     })
-}
-
-impl WorkerResult {
-    /// Names the worker in a panic message, which only the pool knows the index of.
-    fn tagged(mut self, index: usize) -> Self {
-        if let Some(error) = &mut self.error {
-            if error.kind == ErrorKind::Panic {
-                error.message = Some(format!("worker {index}: {}", error.message.take().unwrap_or_default()));
-            }
-        }
-        self
-    }
 }
 
 fn worker<L: Fn(usize, &str) + Send + 'static>(
@@ -317,7 +302,8 @@ mod tests {
             assert_eq!(error.kind, ErrorKind::Panic);
             assert_eq!(
                 error.message.as_deref(),
-                Some(&*format!("worker {index}: a host native gave way"))
+                Some("a host native gave way"),
+                "worker {index}"
             );
             assert_eq!(result.lines, ["before"], "what it printed first survives the panic");
         }

@@ -82,11 +82,25 @@ pub fn set_args(lua: &mut Lua, args: &[String]) -> Result<(), Error> {
     lua.set_global("ARGS", Value::Table(table))
 }
 
-/// A module name may only name a file under a root: anything that could climb out of one, or start
-/// somewhere else, finds nothing, as `ReferenceRunner`'s `candidate.startsWith(root)` refuses it.
-fn is_contained(name: &str) -> bool {
-    let mut components = Path::new(name).components().peekable();
-    components.peek().is_some() && components.all(|part| matches!(part, Component::Normal(_)))
+/// `<name>.lua` as a path below a root, or `None` for a name that would not stay below one: an
+/// absolute name, a name with a `..` step, an empty name, or one ending in a separator.
+///
+/// `ReferenceRunner` resolves and normalises the name and then refuses what no longer starts with
+/// its root, which comes to the same thing. `kahlua_pz::Require::relative` has this rule too, for
+/// the game's own folders.
+fn relative(name: &str) -> Option<PathBuf> {
+    if name.is_empty() || name.ends_with('/') {
+        return None;
+    }
+    let mut path = PathBuf::new();
+    for component in Path::new(&format!("{name}.lua")).components() {
+        match component {
+            Component::Normal(part) => path.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (!path.as_os_str().is_empty()).then_some(path)
 }
 
 fn require(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
@@ -100,16 +114,14 @@ fn require(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         ctx.push(cached)?;
         return Ok(Ret::Values(1));
     }
-    let found = is_contained(&name)
-        .then(|| {
-            ctx.heap()
-                .userdata::<Vec<PathBuf>>(roots)
-                .expect("Require::register stores the roots")
-                .iter()
-                .map(|root| root.join(format!("{name}.lua")))
-                .find(|candidate| candidate.is_file())
-        })
-        .flatten();
+    let found = relative(&name).and_then(|relative| {
+        ctx.heap()
+            .userdata::<Vec<PathBuf>>(roots)
+            .expect("Require::register stores the roots")
+            .iter()
+            .map(|root| root.join(&relative))
+            .find(|candidate| candidate.is_file())
+    });
     let Some(path) = found else {
         return Err(Error::runtime(format!("module not found: {name}")));
     };
@@ -248,9 +260,17 @@ mod tests {
         assert_eq!(error.message.as_deref(), Some("module not found: missing"));
         // A name that climbs out of its roots finds nothing, whatever is really there.
         std::fs::write(dir.join("outside.lua"), "return 'outside'").unwrap();
-        let chunk = lua.load("return require('../outside')", "fixture").unwrap();
-        let error = lua.call(chunk, &[]).unwrap_err();
-        assert_eq!(error.message.as_deref(), Some("module not found: ../outside"));
+        for name in ["../outside", "/outside", "", "shared/"] {
+            let chunk = lua.load(&format!("return require('{name}')"), "fixture").unwrap();
+            let error = lua.call(chunk, &[]).unwrap_err();
+            assert_eq!(error.message.as_deref(), Some(&*format!("module not found: {name}")));
+        }
+        // A name below a root is found through its folders, and `./` in front of it is nothing.
+        std::fs::create_dir_all(first.join("Mod")).unwrap();
+        std::fs::write(first.join("Mod/Thing.lua"), "return 'nested'").unwrap();
+        let nested = eval(&mut lua, "return require('Mod/Thing'), require('./Mod/Thing')");
+        assert_eq!(text(&lua, nested[0]), "nested");
+        assert_eq!(text(&lua, nested[1]), "nested");
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
