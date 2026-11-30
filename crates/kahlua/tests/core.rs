@@ -568,7 +568,7 @@ fn protected_call_preserves_error_value_trace_prefix_and_exception() {
 }
 
 #[test]
-fn coroutine_can_yield_through_pcall_and_resume_with_values() {
+fn coroutine_yields_and_resumes_with_values() {
     let mut lua = new_lua();
     let co_lib = lua.get_global("coroutine");
     let create = field(&mut lua, co_lib, "create");
@@ -589,19 +589,7 @@ fn coroutine_can_yield_through_pcall_and_resume_with_values() {
         2,
         0,
     );
-    let mut wrapper = proto(
-        vec![
-            abx(OP_GETGLOBAL, 0, 0),
-            abx(OP_CLOSURE, 1, 0),
-            abc(OP_TAILCALL, 0, 2, 0),
-            abc(OP_RETURN, 0, 0, 0),
-        ],
-        vec![text("pcall")],
-        2,
-        0,
-    );
-    wrapper.protos.push(Arc::new(body));
-    let f = load(&mut lua, wrapper);
+    let f = load(&mut lua, body);
     let co = lua.call(create, &[f]).unwrap()[0];
     lua.pin(co);
     let out = lua.call(status, &[co]).unwrap();
@@ -614,12 +602,7 @@ fn coroutine_can_yield_through_pcall_and_resume_with_values() {
     assert_eq!(
         lua.call(resume, &[co, Value::Number(13.0), Value::Bool(false)])
             .unwrap(),
-        [
-            Value::Bool(true),
-            Value::Bool(true),
-            Value::Number(13.0),
-            Value::Bool(false)
-        ]
+        [Value::Bool(true), Value::Number(13.0), Value::Bool(false)]
     );
     let out = lua.call(status, &[co]).unwrap();
     assert_eq!(as_text(&lua, out[0]), "dead");
@@ -632,6 +615,65 @@ fn coroutine_can_yield_through_pcall_and_resume_with_values() {
         lua.call(yield_fn, &[]).unwrap_err().message(),
         Some("Can not yield outside of a coroutine")
     );
+}
+
+#[test]
+fn pcall_is_a_yield_barrier_as_upstream_coroutine_lua_asserts() {
+    // testsuite/lua/coroutine.lua:36–46 ("illegal yield"): inside a coroutine,
+    //   local status, errormessage = pcall(coroutine.yield)
+    // must give false and a message holding "Can not yield", because KahluaThread.pcall runs its
+    // callee through call(), which pushes the frame with canYield false (KahluaThread.java:130–131).
+    let mut lua = new_lua();
+    let co_lib = lua.get_global("coroutine");
+    let create = field(&mut lua, co_lib, "create");
+    let resume = field(&mut lua, co_lib, "resume");
+    let yield_fn = field(&mut lua, co_lib, "yield");
+    lua.set_global("yield_value", yield_fn).unwrap();
+
+    // R0, R1 = pcall(yield_value); return R0, R1
+    let direct = proto(
+        vec![
+            abx(OP_GETGLOBAL, 0, 0),
+            abx(OP_GETGLOBAL, 1, 1),
+            abc(OP_CALL, 0, 2, 3),
+            abc(OP_RETURN, 0, 3, 0),
+        ],
+        vec![text("pcall"), text("yield_value")],
+        2,
+        0,
+    );
+    // The barrier is inherited, so a closure called under pcall cannot yield either.
+    let inner = proto(
+        vec![
+            abx(OP_GETGLOBAL, 0, 0),
+            abc(OP_CALL, 0, 1, 1),
+            abc(OP_RETURN, 0, 1, 0),
+        ],
+        vec![text("yield_value")],
+        1,
+        0,
+    );
+    let mut nested = proto(
+        vec![
+            abx(OP_GETGLOBAL, 0, 0),
+            abx(OP_CLOSURE, 1, 0),
+            abc(OP_CALL, 0, 2, 3),
+            abc(OP_RETURN, 0, 3, 0),
+        ],
+        vec![text("pcall")],
+        2,
+        0,
+    );
+    nested.protos.push(Arc::new(inner));
+
+    for body in [direct, nested] {
+        let f = load(&mut lua, body);
+        let co = lua.call(create, &[f]).unwrap()[0];
+        lua.pin(co);
+        let out = lua.call(resume, &[co]).unwrap();
+        assert_eq!(out[..2], [Value::Bool(true), Value::Bool(false)]);
+        assert_eq!(as_text(&lua, out[2]), "Can not yield outside of a coroutine");
+    }
 }
 
 #[test]

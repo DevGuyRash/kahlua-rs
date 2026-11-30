@@ -184,7 +184,10 @@ impl Vm {
         co.stack[start + kept..end].fill(Value::Nil);
         co.stack.truncate(end);
 
-        // Kahlua's synchronous metamethod and iterator calls establish a yield boundary.
+        // Kahlua's synchronous metamethod and iterator calls establish a yield boundary, and so does
+        // `pcall`: `KahluaThread.pcall(int)` runs `call(nArguments)`, which pushes the callee with
+        // `canYield` false (KahluaThread.java:130–131, :1209), so `testsuite/lua/coroutine.lua`
+        // asserts the "Can not yield" error from `pcall(coroutine.yield)`.
         let can_yield = co.parent.is_some()
             && co.frames.last().is_none_or(|frame| frame.can_yield)
             && !matches!(
@@ -194,6 +197,7 @@ impl Vm {
                     | ReturnTo::Compare { .. }
                     | ReturnTo::GenericFor { .. }
                     | ReturnTo::Concat { .. }
+                    | ReturnTo::Protected
             );
         let frame = Frame {
             function,
