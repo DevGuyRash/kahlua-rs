@@ -66,23 +66,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ),
     ("globals", "want\tloadstream\t", "core: the same `loadstream`"),
     (
-        "strings",
-        "len escapes\t",
-        "core: Kahlua's lexer gathers a string literal's bytes and builds it with `new String(bytes, \"UTF-8\")` \
-         (LexState.newstring, LexState.java:287), so `\"\\195\\169\"` is the one unit U+00E9 and `\"\\255\"` is \
-         U+FFFD; this port takes each escape as a UTF-16 unit of its own",
-    ),
-    (
-        "strings",
-        "units escapes\t",
-        "core: the same UTF-8 decoding of a literal's bytes",
-    ),
-    (
-        "strings",
-        "units high\t",
-        "core: the same, where the bytes are not valid UTF-8 and Java replaces them",
-    ),
-    (
         "coroutines",
         "resume from another\t",
         "core: one value fewer crosses the boundary upstream when a coroutine resumes another and the result \
@@ -115,17 +98,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
          every machine agrees; the two differ in the last bit (docs/architecture.md, Math)",
     ),
     (
-        "limits",
-        "stack values\t",
-        "core: a value the stack holds costs this port about two of upstream's slots, so `unpack` reaches 489 \
-         values where upstream reaches 976 against the same 1000-value limit",
-    ),
-    (
-        "limits",
-        "spread 500\t",
-        "core: the same accounting, which stops a 500-value unpack short",
-    ),
-    (
         "tables",
         "rawset nil key\t",
         "core: upstream's `rawset` with a nil key fails with a nil error value; this port fails with the \
@@ -136,33 +108,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "nil key write\t",
         "core: the same nil-key refusal through an assignment",
     ),
-];
-
-/// Lines whose difference is a Java exception escaping Kahlua, where the reference carries the JDK's own
-/// modern message and this port carries a shorter one. Reported together, since the cause is one: the JDK
-/// writes `class A cannot be cast to class B (A is in module ...)` for a cast and, since JEP 358, `Cannot
-/// invoke "M" because "<parameterN>" is null` for a null dereference, where the name comes from the bytecode
-/// of the frame that failed, so it differs per call site. Core, routed.
-const JAVA_EXCEPTION_TEXTS: &[(&str, &str)] = &[
-    ("environment", "setfenv not a table\t"),
-    ("environment", "select a table\t"),
-    ("environment", "unpack nil\t"),
-    ("errors", "for limit string\t"),
-    ("errors", "for initial nil\t"),
-    ("errors", "string.rep no count\t"),
-    ("errors", "table.concat nil\t"),
-    ("errors", "table.insert nil\t"),
-    ("errors", "setmetatable bad metatable\t"),
-    ("errors", "unpack nil\t"),
-    ("errors", "unpack number\t"),
-    ("errors", "select string\t"),
-    ("errors", "setfenv number\t"),
-    ("numbers", "tonumber number base\t"),
-    ("os", "time not a table\t"),
-    ("os", "time empty table\t"),
-    ("strings", "rep no count\t"),
-    ("tables", "insert nil table\t"),
-    ("tables", "concat nil\t"),
 ];
 
 fn probe_path(probe: &str) -> PathBuf {
@@ -275,15 +220,6 @@ fn aligned(found: &[String], expected: &[String]) -> Vec<(Option<usize>, Option<
 /// Every difference between what a probe printed and what the reference printed, as readable lines.
 pub fn differences(probe: &str, found: &[String], expected: &[String], known: &[(&str, &str, &str)]) -> Vec<String> {
     let excuse = |line: &str| {
-        if JAVA_EXCEPTION_TEXTS
-            .iter()
-            .any(|(name, prefix)| *name == probe && line.starts_with(prefix))
-        {
-            return Some(
-                "core: a Java exception escaping Kahlua, whose message the JDK writes in full (see \
-                 JAVA_EXCEPTION_TEXTS)",
-            );
-        }
         known
             .iter()
             .find(|(name, prefix, _)| *name == probe && (prefix.is_empty() || line.starts_with(prefix)))

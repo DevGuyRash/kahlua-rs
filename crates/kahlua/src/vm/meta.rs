@@ -162,6 +162,15 @@ impl Vm {
         self.start_call(fun, Args::Slice(&args), to, CallStyle::Direct)
     }
 
+    /// Unary minus, as the state's dialect answers it: a dialect whose negation of zero is positive
+    /// (`Dialect::negation_of_zero_is_positive`) answers `0.0` where Java answers `-0.0`.
+    pub(crate) fn negate(&self, number: f64) -> f64 {
+        if self.dialect.negation_of_zero_is_positive && number == 0.0 {
+            return 0.0;
+        }
+        -number
+    }
+
     pub(crate) fn raw_number(&self, value: Value) -> Option<f64> {
         match value {
             Value::Number(n) => Some(n),

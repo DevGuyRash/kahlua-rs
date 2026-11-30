@@ -208,6 +208,7 @@ pub(crate) struct Vm {
     /// not declare would be reachable only from a Rust local while the call runs.
     pub(crate) pending_args: Vec<Value>,
     pub clock: Clock,
+    pub dialect: crate::Dialect,
     pub output: Output,
 }
 

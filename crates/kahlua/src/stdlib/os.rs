@@ -250,6 +250,14 @@ fn getdate(ctx: &mut Ctx<'_>, format: &[u16], millis: i64) -> Result<Ret, Error>
     };
     let start = usize::from(first == BANG);
     if format.len() < start + 2 {
+        // A dialect that formats a short format as it stands (`Dialect::tolerant_date_format`) answers
+        // what is there: nothing for "!", and "%" for a format that ends in one.
+        if ctx.dialect().tolerant_date_format {
+            let units = format_time(&format[start.min(format.len())..], &Civil::new(millis));
+            let value = Value::Str(ctx.heap().intern_units(&units)?);
+            ctx.push(value)?;
+            return Ok(Ret::Values(1));
+        }
         return Err(Error::runtime(format!(
             "Range [{start}, {}) out of bounds for length {}",
             start + 2,

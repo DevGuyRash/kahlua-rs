@@ -21,7 +21,8 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
     let Value::Table(string) = lua.get_global("string") else {
         return Err(Error::runtime("the string library is missing"));
     };
-    let functions: &[(&str, kahlua::NativeFn)] = &[("trim", trim), ("split", split), ("contains", contains)];
+    let functions: &[(&str, kahlua::NativeFn)] =
+        &[("trim", trim), ("split", split), ("contains", contains), ("sort", sort)];
     for &(key, function) in functions {
         lua.register_in(string, key, &format!("string.{key}"), function)?;
     }
@@ -156,5 +157,22 @@ fn contains(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
             .windows(needle.len().max(1))
             .any(|window| window == needle.as_slice());
     ctx.push(Value::Bool(found))?;
+    Ok(Ret::Values(1))
+}
+
+/// `string.sort(a, b)`: whether `a` sorts after `b`, which is the comparator a descending `table.sort` wants.
+///
+/// `strings.pz.txt` fixes it: `sort "b" "a"` is true, `sort "a" "b"` false, `sort "a" "a"` false, and
+/// `sort 2 10` is true, which only a comparison of the texts explains, "2" coming after "10". The refusals
+/// recorded there are `bad argument #1 to 'sort' (string expected, got nil)` for a table and
+/// `missing argument #2 to 'sort'` for one argument, so both are strings the way `check_str` requires them.
+fn sort(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+    let first = ctx.check_str(1, "sort")?;
+    let second = ctx.check_str(2, "sort")?;
+    let (left, right) = (
+        ctx.heap().string(first).units().collect::<Vec<u16>>(),
+        ctx.heap().string(second).units().collect::<Vec<u16>>(),
+    );
+    ctx.push(Value::Bool(left > right))?;
     Ok(Ret::Values(1))
 }

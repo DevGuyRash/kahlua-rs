@@ -86,6 +86,7 @@ impl Lua {
                 pending_args: Vec::new(),
                 bytecode_loader: None,
                 clock: Clock::Real,
+                dialect: crate::Dialect::default(),
                 output: Output::default(),
             },
             state: next_state_id(),

@@ -181,6 +181,8 @@ pub struct Heap {
     pub(crate) allocated: usize,
     pub(crate) threshold: usize,
     pub(crate) limit: Option<usize>,
+    /// `Dialect::nil_key_ignored`, kept here because a key is refused where a table is written.
+    pub(crate) nil_key_ignored: bool,
 }
 
 macro_rules! arena_alloc {
@@ -268,7 +270,9 @@ impl Heap {
         match result {
             Ok(()) => Ok(()),
             // Kahlua's own tables throw a Java `NullPointerException` for a nil key; this is the
-            // port's wording, as `docs/architecture.md` says.
+            // port's wording, as `docs/architecture.md` says. A dialect whose tables ignore such a write
+            // (`Dialect::nil_key_ignored`) answers as though it had happened.
+            Err(BadSet::NilKey) if self.nil_key_ignored => Ok(()),
             Err(BadSet::NilKey) => Err(Error::runtime("table index is nil")),
             Err(BadSet::InvalidKey) => Err(Error::runtime(format!(
                 "Invalid table key: {}",

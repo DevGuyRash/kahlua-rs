@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod clock;
+mod dialect;
 mod error;
 mod gc;
 mod heap;
@@ -19,6 +20,7 @@ mod value;
 mod vm;
 
 pub use clock::Clock;
+pub use dialect::Dialect;
 pub use error::{Error, ErrorKind};
 pub use heap::Heap;
 pub use kahlua_compiler::Proto;

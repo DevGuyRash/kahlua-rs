@@ -18,7 +18,7 @@ mod require;
 
 use std::path::Path;
 
-use kahlua::{Error, Lua, Value};
+use kahlua::{Dialect, Error, Lua, Value};
 
 pub use require::{Require, game_roots};
 
@@ -47,6 +47,22 @@ pub const CHECKED_STDLIB_HASH: u64 = 0xd30b_3af4_95f9_f685;
 /// which puts the game's own constants at 1000 frames and 3000 values.
 pub const MAX_FRAMES: usize = 1000;
 pub const MAX_STACK: usize = 3000;
+
+/// The behaviours the install's Kahlua answers with, where upstream answers otherwise.
+///
+/// Each one is what the probes recorded, `tests/parity/expected/*.pz.txt` beside the same probes'
+/// `*.kahlua2.txt`:
+///
+/// - `numbers.pz.txt` has `minus zero divided` as `inf`, so negating zero answered positive zero; the same
+///   collapse is why `tables.pz.txt` has one entry where upstream has two for 0.0 and -0.0, while a folded
+///   `-0.0` constant stays its own key.
+/// - `tables.pz.txt` has `rawset nil key` answering the table and `nil key write` succeeding.
+/// - `os.pz.txt` has `date empty` as the empty string and `date trailing percent` as `%`.
+pub const DIALECT: Dialect = Dialect {
+    negation_of_zero_is_positive: true,
+    nil_key_ignored: true,
+    tolerant_date_format: true,
+};
 
 /// What the install the profile was built from says about itself.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -104,6 +120,7 @@ pub fn profile_build(game_dir: &Path) -> Result<(Lua, Build), Error> {
 
     let mut lua = Lua::new_bare();
     lua.set_call_limits(MAX_FRAMES, MAX_STACK);
+    lua.set_dialect(DIALECT);
     natives::register(&mut lua)?;
     // The install's Kahlua reports the unreplaced placeholders of se.krka.kahlua.Version, which
     // `globals.pz.txt` records; the core carries the text a release build would have produced.

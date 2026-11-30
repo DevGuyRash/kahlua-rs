@@ -123,6 +123,11 @@ impl Ctx<'_> {
         self.vm.load_proto(proto, chunk_name, env)
     }
 
+    /// The behaviours the state answers with.
+    pub fn dialect(&self) -> crate::Dialect {
+        self.vm.dialect
+    }
+
     pub fn heap(&mut self) -> &mut Heap {
         &mut self.vm.heap
     }

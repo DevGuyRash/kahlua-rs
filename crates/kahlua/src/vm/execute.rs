@@ -789,9 +789,9 @@ impl Vm {
                     // and the missing `__unm` then raises "tried to call nil" as Kahlua does.
                     let value = self.active().stack.get(rb).copied().unwrap_or(Value::Nil);
                     if let Value::Number(number) = value {
-                        self.registers()[ra] = Value::Number(-number);
+                        self.registers()[ra] = Value::Number(self.negate(number));
                     } else if let Some(number) = self.raw_number(value) {
-                        self.registers()[ra] = Value::Number(-number);
+                        self.registers()[ra] = Value::Number(self.negate(number));
                     } else {
                         self.store_pc(window);
                         self.meta_call(self.meta(value, Name::Unm), [value, Value::Nil, Value::Nil], one)?;

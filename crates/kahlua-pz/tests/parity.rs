@@ -53,30 +53,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ),
     ("globals", "want\tloadstream\t", "core: the same `loadstream`"),
     (
-        "globals",
-        "string\tsort\t",
-        "pz, unfinished: the game has `string.sort`, and `strings.pz.txt` shows it takes two strings \
-         (\"missing argument #2\" for one, \"string expected\" for a table), but what it answers is not yet \
-         recorded, so nothing is registered for it rather than guessed",
-    ),
-    (
-        "strings",
-        "len escapes\t",
-        "core: Kahlua's lexer gathers a string literal's bytes and builds it with `new String(bytes, \"UTF-8\")` \
-         (LexState.newstring, LexState.java:287), so `\"\\195\\169\"` is the one unit U+00E9 and `\"\\255\"` is \
-         U+FFFD; this port takes each escape as a UTF-16 unit of its own",
-    ),
-    (
-        "strings",
-        "units escapes\t",
-        "core: the same UTF-8 decoding of a literal's bytes",
-    ),
-    (
-        "strings",
-        "units high\t",
-        "core: the same, where the bytes are not valid UTF-8 and Java replaces them",
-    ),
-    (
         "coroutines",
         "yield across pcall\t",
         "core: a pcall establishes no yield boundary in this port, which the ignored \
@@ -99,51 +75,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "exp one\t",
         "by design: HotSpot computes `Math.exp` with a platform intrinsic and this port uses fdlibm, so that \
          every machine agrees; the two differ in the last bit (docs/architecture.md, Math)",
-    ),
-    (
-        "limits",
-        "stack values\t",
-        "core: a value the stack holds costs this port about two of the game's slots, so `unpack` reaches \
-         1489 values where the game reaches 2976 against the same 3000-value limit",
-    ),
-    (
-        "limits",
-        "spread 2000\t",
-        "core: the same accounting, which stops a 2000-value unpack short",
-    ),
-    (
-        "numbers",
-        "minus zero divided\t",
-        "core: the game answers `inf` for `1 / -0`, so its own negative zero has collapsed to zero before the \
-         division; the same collapse makes 0.0 and -0.0 one table key in `tables.pz.txt`",
-    ),
-    (
-        "tables",
-        "zero keys\t",
-        "core: 0.0 and -0.0 are one key in the game, where upstream and this port keep them apart as Java's \
-         `Double.equals` does (docs/architecture.md, Tables)",
-    ),
-    (
-        "tables",
-        "rawset nil key\t",
-        "core: the game's table ignores a `rawset` with a nil key and answers the table; upstream and this \
-         port refuse it",
-    ),
-    (
-        "tables",
-        "nil key write\t",
-        "core: the same nil key, through an assignment",
-    ),
-    (
-        "os",
-        "date empty\t",
-        "core: the game answers the empty string for `os.date(\"!\")`, where upstream and this port fail \
-         reading past the end of the format",
-    ),
-    (
-        "os",
-        "date trailing percent\t",
-        "core: the game answers `%` for a format that ends in one, where upstream and this port fail",
     ),
     (
         "coroutineerrors",
