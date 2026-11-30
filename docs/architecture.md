@@ -90,7 +90,7 @@ A native function reads its arguments with `ctx.arg(n)` (1-based, `Nil` when abs
 
 `Lua` is the embedding API: `Lua::new()` (upstream Kahlua's environment), `load(source, chunk_name)`, `load_binary`, `call`, `globals`, `register(name, NativeFn)`, `pin` / `unpin` for values the host keeps, `set_memory_limit`, `set_instruction_limit` / an interrupt flag (`Arc<AtomicBool>`) checked at backward jumps and calls, `gc_collect`, `gc_stress`. `Lua` is `Send`, so a worker thread can own one.
 
-The upstream environment is set up as `J2SEPlatform.setupEnvironment` does: `_G`, `_VERSION`, `MathLib`, `BaseLib`, `RandomLib`, `StringLib`, `CoroutineLib`, `OsLib`, `TableLib`, the compiler's `loadstring`, then `stdlib.lua` (which defines `assert`, `ipairs`, `pairs`, `table.sort`, `string.len`, `string.rep`, `string.gmatch`, `math.max`, `math.min`, `math.random`, `coroutine.wrap`), then `serialize.lua`. `OsLib.time` and `os.clock` read a clock the host may replace.
+The upstream environment is set up as `J2SEPlatform.setupEnvironment` does: `_G`, `_VERSION`, `MathLib`, `BaseLib`, `RandomLib`, `StringLib`, `CoroutineLib`, `OsLib`, `TableLib`, the compiler's `loadstring`, then `stdlib.lua` (which defines `assert`, `ipairs`, `pairs`, `table.sort`, `string.len`, `string.rep`, `string.gmatch`, `math.max`, `math.min`, `math.random`, `coroutine.wrap`), then `serialize.lua`. `OsLib`'s `time` and `date` read a clock the host may replace (`Lua::set_clock`). Kahlua2 has no `os.clock`; a host that wants one registers it over the same clock.
 
 ## Tests
 
