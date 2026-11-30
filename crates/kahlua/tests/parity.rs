@@ -37,14 +37,22 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "by design: `array` is `se.krka.kahlua.test.UserdataArray`, a class from Kahlua2's own test tree that \
          `J2SEPlatform.setupEnvironment` registers and `Lua::new_bare` leaves out (crates/kahlua/src/lua.rs)",
     ),
-    ("globals", "array\t", "by design: the same `UserdataArray`, listed key by key"),
+    (
+        "globals",
+        "array\t",
+        "by design: the same `UserdataArray`, listed key by key",
+    ),
     (
         "globals",
         "_G\t__classmetatables\t",
         "core: upstream keeps the class metatables in a global table keyed by Java class; this port keys them \
          by class name and does not publish the table (docs/architecture.md, `register_class`)",
     ),
-    ("globals", "__classmetatables\t", "core: the same table, listed key by key"),
+    (
+        "globals",
+        "__classmetatables\t",
+        "core: the same table, listed key by key",
+    ),
     (
         "globals",
         "_G other keys\t",
@@ -57,6 +65,42 @@ const KNOWN: &[(&str, &str, &str)] = &[
          this port has no stream type to offer it",
     ),
     ("globals", "want\tloadstream\t", "core: the same `loadstream`"),
+    (
+        "strings",
+        "len escapes\t",
+        "core: Kahlua's lexer gathers a string literal's bytes and builds it with `new String(bytes, \"UTF-8\")` \
+         (LexState.newstring, LexState.java:287), so `\"\\195\\169\"` is the one unit U+00E9 and `\"\\255\"` is \
+         U+FFFD; this port takes each escape as a UTF-16 unit of its own",
+    ),
+    (
+        "strings",
+        "units escapes\t",
+        "core: the same UTF-8 decoding of a literal's bytes",
+    ),
+    (
+        "strings",
+        "units high\t",
+        "core: the same, where the bytes are not valid UTF-8 and Java replaces them",
+    ),
+    (
+        "coroutines",
+        "resume from another\t",
+        "core: one value fewer crosses the boundary upstream when a coroutine resumes another and the result \
+         comes back through a pcall: upstream records `true true true done` where this port records \
+         `true true true true done`. The game's own Kahlua agrees with this port here",
+    ),
+    (
+        "coroutines",
+        "yield across pcall\t",
+        "core: a pcall establishes no yield boundary in this port, which the ignored \
+         `coroutine_illegal_yield` test in crates/kahlua/tests/upstream.rs already records; both real \
+         Kahluas fail there instead, reading a null call frame",
+    ),
+    (
+        "coroutines",
+        "resume self\t",
+        "core: the same null call frame, where this port refuses the resume with a Lua error",
+    ),
     (
         "tableorder",
         "",
@@ -76,14 +120,22 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "core: a value the stack holds costs this port about two of upstream's slots, so `unpack` reaches 489 \
          values where upstream reaches 976 against the same 1000-value limit",
     ),
-    ("limits", "spread 500\t", "core: the same accounting, which stops a 500-value unpack short"),
+    (
+        "limits",
+        "spread 500\t",
+        "core: the same accounting, which stops a 500-value unpack short",
+    ),
     (
         "tables",
         "rawset nil key\t",
         "core: upstream's `rawset` with a nil key fails with a nil error value; this port fails with the \
          message \"table index is nil\"",
     ),
-    ("tables", "nil key write\t", "core: the same nil-key refusal through an assignment"),
+    (
+        "tables",
+        "nil key write\t",
+        "core: the same nil-key refusal through an assignment",
+    ),
 ];
 
 /// Lines whose difference is a Java exception escaping Kahlua, where the reference carries the JDK's own
@@ -263,7 +315,10 @@ pub fn differences(probe: &str, found: &[String], expected: &[String], known: &[
         let mine_line = mine.map_or("<nothing>", |i| found[i].as_str());
         // Either side names the record, and one side may be missing it altogether.
         if let Some(reason) = excuse(reference).or_else(|| excuse(mine_line)) {
-            println!("    reference line {}: known difference ({reason})", theirs.map_or(0, |j| j + 1));
+            println!(
+                "    reference line {}: known difference ({reason})",
+                theirs.map_or(0, |j| j + 1)
+            );
             continue;
         }
         differences.push(format!(
@@ -317,6 +372,7 @@ macro_rules! probes {
 }
 
 probes! {
+    coroutineerrors => "coroutineerrors";
     coroutines => "coroutines";
     environment => "environment";
     errors => "errors";

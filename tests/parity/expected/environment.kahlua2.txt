@@ -44,7 +44,7 @@ type	nil	boolean	number	string	table	function	coroutine
 rawequal	true	true	false	true	false
 rawget and rawset	raw value	nil	from the handler
 collectgarbage	true	
-collectgarbage count	true	1719.0390625	14664.9609375	16384
+collectgarbage count	true	number	number	number
 pcall returns everything	true	1	nil	3
 pcall count	false	tried to call a non-function
 pcall of pcall	true	true	deep

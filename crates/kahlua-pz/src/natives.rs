@@ -53,10 +53,7 @@ fn ipairs_step(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let index = match ctx.arg(2) {
         Value::Number(index) => index + 1.0,
         other => {
-            return Err(Error::runtime(format!(
-                "Expected a number, got {}",
-                other.type_name()
-            )));
+            return Err(Error::runtime(format!("Expected a number, got {}", other.type_name())));
         }
     };
     let value = ctx.heap().rawget(table, Value::Number(index));

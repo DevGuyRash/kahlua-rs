@@ -80,3 +80,7 @@ sort two	absent	nil
 sort strings	absent	nil
 sort a string	absent	nil
 sort empty	absent	nil
+sort pair	absent	nil
+sort pair sorted	absent	nil
+sort equal	absent	nil
+sort numbers	absent	nil

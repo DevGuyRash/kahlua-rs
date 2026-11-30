@@ -80,3 +80,7 @@ sort two	false	java.lang.RuntimeException bad argument #1 to 'sort' (string expe
 sort strings	false	java.lang.RuntimeException bad argument #1 to 'sort' (string expected, got nil) in sort java.lang.RuntimeException
 sort a string	false	java.lang.RuntimeException missing argument #2 to 'sort' in sort java.lang.RuntimeException
 sort empty	false	java.lang.RuntimeException bad argument #1 to 'sort' (string expected, got nil) in sort java.lang.RuntimeException
+sort pair	true	true
+sort pair sorted	true	false
+sort equal	true	false
+sort numbers	true	true

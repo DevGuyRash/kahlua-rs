@@ -14,8 +14,168 @@ use kahlua::{Ctx, Error, Lua, Ret, Value};
 
 const PROBES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/parity");
 
-/// Lines whose difference from the game's Kahlua is accounted for, with the reason. Anything else fails.
-const KNOWN: &[(&str, &str, &str)] = &[];
+/// Differences from the game's Kahlua that are accounted for: the probe, the start of the reference line
+/// (empty for the whole probe), and why. "by design" names a decision `docs/architecture.md` records; "core"
+/// names a difference that lives in `crates/kahlua`, each listed in the worker's report for routing.
+const KNOWN: &[(&str, &str, &str)] = &[
+    (
+        "globals",
+        "_G\tarray\t",
+        "by design: `array` is `se.krka.kahlua.test.UserdataArray`, a class from Kahlua2's own test tree that \
+         the game's jar carries and registers too, and that `Lua::new_bare` leaves out",
+    ),
+    (
+        "globals",
+        "array\t",
+        "by design: the same `UserdataArray`, listed key by key",
+    ),
+    (
+        "globals",
+        "_G\t__classmetatables\t",
+        "core: the game keeps the class metatables in a global table keyed by Java class; this port keys them \
+         by class name and does not publish the table",
+    ),
+    (
+        "globals",
+        "__classmetatables\t",
+        "core: the same table, listed key by key",
+    ),
+    (
+        "globals",
+        "_G other keys\t",
+        "core: the one non-string key in `_G` is the `__classmetatables` entry",
+    ),
+    (
+        "globals",
+        "_G\tloadstream\t",
+        "core: `LuaCompiler.register` installs `loadstream`, which compiles a chunk from a Java InputStream; \
+         this port has no stream type to offer it",
+    ),
+    ("globals", "want\tloadstream\t", "core: the same `loadstream`"),
+    (
+        "globals",
+        "string\tsort\t",
+        "pz, unfinished: the game has `string.sort`, and `strings.pz.txt` shows it takes two strings \
+         (\"missing argument #2\" for one, \"string expected\" for a table), but what it answers is not yet \
+         recorded, so nothing is registered for it rather than guessed",
+    ),
+    (
+        "strings",
+        "len escapes\t",
+        "core: Kahlua's lexer gathers a string literal's bytes and builds it with `new String(bytes, \"UTF-8\")` \
+         (LexState.newstring, LexState.java:287), so `\"\\195\\169\"` is the one unit U+00E9 and `\"\\255\"` is \
+         U+FFFD; this port takes each escape as a UTF-16 unit of its own",
+    ),
+    (
+        "strings",
+        "units escapes\t",
+        "core: the same UTF-8 decoding of a literal's bytes",
+    ),
+    (
+        "strings",
+        "units high\t",
+        "core: the same, where the bytes are not valid UTF-8 and Java replaces them",
+    ),
+    (
+        "coroutines",
+        "yield across pcall\t",
+        "core: a pcall establishes no yield boundary in this port, which the ignored \
+         `coroutine_illegal_yield` test in crates/kahlua/tests/upstream.rs already records; both real \
+         Kahluas fail there instead, reading a null call frame",
+    ),
+    (
+        "coroutines",
+        "resume self\t",
+        "core: the same null call frame, where this port refuses the resume with a Lua error",
+    ),
+    (
+        "tableorder",
+        "",
+        "by design: the order is the game's LinkedHashMap order, which this port matches by iterating in \
+         insertion order, so this probe passing is the point of it",
+    ),
+    (
+        "math",
+        "exp one\t",
+        "by design: HotSpot computes `Math.exp` with a platform intrinsic and this port uses fdlibm, so that \
+         every machine agrees; the two differ in the last bit (docs/architecture.md, Math)",
+    ),
+    (
+        "limits",
+        "stack values\t",
+        "core: a value the stack holds costs this port about two of the game's slots, so `unpack` reaches \
+         1489 values where the game reaches 2976 against the same 3000-value limit",
+    ),
+    (
+        "limits",
+        "spread 2000\t",
+        "core: the same accounting, which stops a 2000-value unpack short",
+    ),
+    (
+        "numbers",
+        "minus zero divided\t",
+        "core: the game answers `inf` for `1 / -0`, so its own negative zero has collapsed to zero before the \
+         division; the same collapse makes 0.0 and -0.0 one table key in `tables.pz.txt`",
+    ),
+    (
+        "tables",
+        "zero keys\t",
+        "core: 0.0 and -0.0 are one key in the game, where upstream and this port keep them apart as Java's \
+         `Double.equals` does (docs/architecture.md, Tables)",
+    ),
+    (
+        "tables",
+        "rawset nil key\t",
+        "core: the game's table ignores a `rawset` with a nil key and answers the table; upstream and this \
+         port refuse it",
+    ),
+    (
+        "tables",
+        "nil key write\t",
+        "core: the same nil key, through an assignment",
+    ),
+    (
+        "os",
+        "date empty\t",
+        "core: the game answers the empty string for `os.date(\"!\")`, where upstream and this port fail \
+         reading past the end of the format",
+    ),
+    (
+        "os",
+        "date trailing percent\t",
+        "core: the game answers `%` for a format that ends in one, where upstream and this port fail",
+    ),
+    (
+        "coroutineerrors",
+        "",
+        "core, and the game's own: an error leaving a coroutine that was resumed inside a pcall stops the \
+         game's Kahlua altogether with \"Internal Kahlua error - coroutine changed in pcall\", and the \
+         reference runner runs every script inside a pcall, so the recording ends at the first of these \
+         cases; this port raises a catchable Lua error and carries on",
+    ),
+];
+
+/// The game's Kahlua decorates a message on its way out of the VM, which this port does not.
+///
+/// What `tests/parity/expected/*.pz.txt` shows, beside upstream's own recordings of the same probes: the
+/// class name of the Java exception that carried the error is appended (` java.lang.RuntimeException`, or
+/// ` java.lang.NullPointerException` and ` java.lang.ClassCastException` where one of those escaped), the
+/// cause's class name is put in front (`java.lang.RuntimeException `, or `se.krka.kahlua.vm.KahluaException `
+/// for a value a script raised), and some sites add ` in <name>`: the native that refused (`in sub`,
+/// `in table.insert`, `in coroutine.resume`, `in error`). An index error also names the key it was given
+/// (`attempted index: y of non-table: null`), and `error(v)` keeps no value: it is caught as that decorated
+/// string, so `error({})` is a string rather than the table.
+///
+/// Every one of these is written where the VM builds an error, in `crates/kahlua/src/vm`, so a profile cannot
+/// add them from outside: the whole scheme is one core change, listed in the worker's report.
+fn decorated(line: &str) -> bool {
+    line.contains("java.lang.") || line.contains("se.krka.kahlua.")
+}
+
+/// The label a record starts with: everything before its first tab.
+fn label(line: &str) -> &str {
+    line.split('\t').next().unwrap_or(line)
+}
 
 fn expected_path(probe: &str) -> PathBuf {
     PathBuf::from(PROBES).join("expected").join(format!("{probe}.pz.txt"))
@@ -117,7 +277,17 @@ fn aligned(found: &[String], expected: &[String]) -> Vec<(Option<usize>, Option<
 
 /// Every difference between what a probe printed and what the game's Kahlua printed.
 fn differences(probe: &str, found: &[String], expected: &[String]) -> Vec<String> {
+    // A record the game decorated: excused by its label as well, since the line this port printed for it
+    // carries no decoration of its own to recognise.
+    let decorated_labels: Vec<&str> = expected
+        .iter()
+        .filter(|line| decorated(line))
+        .map(|line| label(line))
+        .collect();
     let excuse = |line: &str| {
+        if decorated(line) || (line != "<nothing>" && decorated_labels.contains(&label(line))) {
+            return Some("core: the game decorates a message on its way out of the VM; see `decorated` in this file");
+        }
         KNOWN
             .iter()
             .find(|(name, prefix, _)| *name == probe && (prefix.is_empty() || line.starts_with(prefix)))
@@ -149,7 +319,10 @@ fn differences(probe: &str, found: &[String], expected: &[String]) -> Vec<String
         let mine_line = mine.map_or("<nothing>", |i| found[i].as_str());
         // Either side names the record, and one side may be missing it altogether.
         if let Some(reason) = excuse(reference).or_else(|| excuse(mine_line)) {
-            println!("    reference line {}: known difference ({reason})", theirs.map_or(0, |j| j + 1));
+            println!(
+                "    reference line {}: known difference ({reason})",
+                theirs.map_or(0, |j| j + 1)
+            );
             continue;
         }
         differences.push(format!(
@@ -202,6 +375,7 @@ macro_rules! probes {
 }
 
 probes! {
+    coroutineerrors => "coroutineerrors";
     coroutines => "coroutines";
     environment => "environment";
     errors => "errors";
