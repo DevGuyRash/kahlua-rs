@@ -114,6 +114,10 @@ pub(crate) struct Frame {
     base: usize,
     top: usize,
     pub pc: usize,
+    /// How many registers this frame holds: its prototype's `max_stack_size`, or a native's
+    /// argument count. Kept here so a return need not reach the closure and its prototype in the
+    /// heap for the one number it wants.
+    registers: usize,
     kind: FrameKind,
     can_yield: bool,
     return_to: ReturnTo,
@@ -238,30 +242,33 @@ impl Vm {
     }
 
     fn stack_resize(&mut self, len: usize) -> Result<(), Error> {
-        if len + self.slack() > self.max_stack {
+        // What `Coroutine.getTop()` would read beyond this stack's length is the running frame's
+        // `slack`, or nothing between frames, where Kahlua's stack is empty too. The limit and the
+        // current length both come from the active coroutine, so read them
+        // together: resolving it in the arena is the dear part of a resize this small.
+        let (slack, old_len) = {
+            let co = self.active();
+            (co.frames.last().map_or(0, |frame| frame.slack), co.stack.len())
+        };
+        if len + slack > self.max_stack {
             return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
         }
-        let old_len = self.active().stack.len();
         self.heap.charge(len.saturating_sub(old_len) * size_of::<Value>())?;
         self.heap.bytes -= old_len.saturating_sub(len) * size_of::<Value>();
         self.active_mut().stack.resize(len, Value::Nil);
         Ok(())
     }
 
-    /// What `Coroutine.getTop()` would read beyond this stack's length: the running frame's
-    /// [`Frame::slack`], or nothing between frames, where Kahlua's stack is empty too.
-    fn slack(&self) -> usize {
-        self.active().frames.last().map_or(0, |frame| frame.slack)
-    }
-
     fn stack_truncate(&mut self, len: usize) {
-        let old_len = self.active().stack.len();
-        self.active_mut().stack.truncate(len);
+        let co = self.heap.coroutines.get_mut(self.current.into());
+        let old_len = co.stack.len();
+        co.stack.truncate(len);
         self.heap.bytes -= old_len.saturating_sub(len) * size_of::<Value>();
     }
 
     fn pop_frame(&mut self) -> Frame {
-        let frame = self.active_mut().frames.pop().expect("executing coroutine has a frame");
+        let co = self.heap.coroutines.get_mut(self.current.into());
+        let frame = co.frames.pop().expect("executing coroutine has a frame");
         self.heap.bytes -= size_of::<Frame>();
         self.close_upvalues(frame.base);
         frame

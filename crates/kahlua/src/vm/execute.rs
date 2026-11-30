@@ -163,20 +163,30 @@ impl Vm {
         // native one gets a frame of its own, which `callJava` pushes and the tail call pops after.
         let tail = matches!(to, ReturnTo::Tail);
         let replacing = tail && !function.is_native();
-        let previous = tail.then(|| self.frame());
         let reuse = match to {
             ReturnTo::Registers { dest, .. } => Some(dest),
             ReturnTo::GenericFor { base, .. } => Some(base + 3),
             _ => None,
         };
+        // Everything this call reads of the coroutine it is pushing onto, in one arena access: the
+        // caller's frame, the open upvalues above the area it would reuse, and the stack's length.
+        let (previous, caller, highest_open, old_len, frames) = {
+            let co = self.active();
+            let caller = co.frames.last().copied();
+            (
+                tail.then(|| caller.expect("a tail call has a frame")),
+                caller,
+                co.open.last().map(|&(index, _)| index),
+                co.stack.len(),
+                co.frames.len(),
+            )
+        };
         let start = if let Some(previous) = previous {
             previous.start
-        } else if let Some(base) =
-            reuse.filter(|&base| self.active().open.last().is_none_or(|&(index, _)| index < base))
-        {
+        } else if let Some(base) = reuse.filter(|&base| highest_open.is_none_or(|index| index < base)) {
             base
         } else {
-            self.active().stack.len()
+            old_len
         };
         let (kind, params, registers, extras, below) = if function.is_native() {
             (FrameKind::Native, nargs, nargs, 0, 0)
@@ -196,7 +206,6 @@ impl Vm {
         // for the function value `returnBase` keeps. `pcall` is the one caller that spends no slot
         // on it, since the function it calls is already its own first argument
         // (`KahluaThread.pcall`: `oldBase = getTop() - nArguments - 1`).
-        let caller = self.active().frames.last().copied();
         let caller_slack = caller.map_or(0, |frame| frame.slack);
         let shift = match to {
             ReturnTo::Tail => previous.map_or(1, |previous| previous.shift),
@@ -206,16 +215,15 @@ impl Vm {
         let slack = shift + below;
         let base = start + extras;
         let end = base + registers;
-        if end + slack > self.max_stack || (!replacing && self.active().frames.len() >= self.max_frames) {
+        if end + slack > self.max_stack || (!replacing && frames >= self.max_frames) {
             return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
         }
 
-        let old_len = self.active().stack.len();
         let growth = end.saturating_sub(old_len);
         self.heap
             .charge(growth * size_of::<Value>() + if replacing { 0 } else { size_of::<Frame>() })?;
-        if tail {
-            self.close_upvalues(self.frame().base);
+        if let Some(previous) = previous.filter(|_| highest_open.is_some()) {
+            self.close_upvalues(previous.base);
         }
         // Only a Lua callee takes over the frame, and with it where the caller was returning to; a
         // native keeps `Tail`, so its return pops the caller's frame as well.
@@ -243,7 +251,12 @@ impl Vm {
         if extras > 0 {
             co.stack[start..start + kept].rotate_left(params);
         }
-        co.stack[start + kept..end].fill(Value::Nil);
+        // The resize above already nils everything past the old length, so clear only the registers
+        // that still hold what an earlier frame left in them.
+        let stale = end.min(old_len);
+        if stale > start + kept {
+            co.stack[start + kept..stale].fill(Value::Nil);
+        }
         co.stack.truncate(end);
 
         // Kahlua's synchronous metamethod and iterator calls establish a yield boundary, and so does
@@ -267,6 +280,7 @@ impl Vm {
             base,
             top: end,
             pc: 0,
+            registers,
             kind,
             can_yield,
             return_to: to,
@@ -508,10 +522,14 @@ impl Vm {
     }
 
     fn deliver(&mut self, to: ReturnTo, start: usize, count: usize, clear_from: usize) -> Result<(), Error> {
-        let first = if count == 0 {
-            Value::Nil
-        } else {
-            self.active().stack[start]
+        // Only the single-value destinations want the first result, and the one a Lua call returns
+        // to (`Registers`) is the hot one, so reading it is left to the arms that use it.
+        let first = |vm: &Self| {
+            if count == 0 {
+                Value::Nil
+            } else {
+                vm.active().stack[start]
+            }
         };
         match to {
             ReturnTo::Boundary => {
@@ -528,18 +546,23 @@ impl Vm {
             ReturnTo::Registers { dest, count: wanted } => {
                 self.store_results(dest, wanted, start, count)?;
             }
+            // Each of these reads the result before it moves the stack from under it: `clear_from`
+            // is at or below `start`, and the results go down to `base + 3`.
             ReturnTo::One(dest) => {
+                let first = first(self);
                 self.stack_truncate(clear_from);
                 self.set(dest, first);
             }
             ReturnTo::Discard => self.stack_truncate(clear_from),
             ReturnTo::Compare { invert, skip_if } => {
+                let first = first(self);
                 self.stack_truncate(clear_from);
                 if (first.truthy() ^ invert) == skip_if {
                     self.advance(1);
                 }
             }
             ReturnTo::GenericFor { base, count: wanted } => {
+                let first = first(self);
                 self.store_results(base + 3, Some(wanted), start, count)?;
                 if first.is_nil() {
                     self.advance(1);
@@ -552,28 +575,37 @@ impl Vm {
                 first: left,
                 next,
             } => {
+                let result = first(self);
                 self.stack_truncate(clear_from);
-                self.concat(dest, left, next, first)?;
+                self.concat(dest, left, next, result)?;
             }
         }
         Ok(())
     }
 
     fn store_results(&mut self, dest: usize, wanted: Option<usize>, start: usize, count: usize) -> Result<(), Error> {
-        let frame = self.frame();
-        let proto = self.heap.protos.get(self.heap.closure(frame.function).proto.into());
-        let fixed = frame.base + proto.registers;
+        // Every Lua call returns through here, so it reads the coroutine twice and no more: once for
+        // the frame it is returning into and its stack's length, once to write the results.
+        let (base, registers, old_len) = {
+            let co = self.active();
+            let frame = co.frames.last().expect("a call returns into a frame");
+            (frame.base, frame.registers, co.stack.len())
+        };
+        let fixed = base + registers;
         let n = wanted.unwrap_or(count);
         let end = dest + n;
-        if fixed.max(end) > self.active().stack.len() {
-            self.stack_resize(fixed.max(end))?;
+        let len = fixed.max(end);
+        // The results may lie above where they are going, so make room before moving them.
+        if len > old_len {
+            self.stack_resize(len)?;
         }
         let copied = count.min(n);
         let co = self.active_mut();
         co.stack.copy_within(start..start + copied, dest);
-        co.stack[dest + copied..fixed.max(end)].fill(Value::Nil);
+        co.stack[dest + copied..len].fill(Value::Nil);
+        co.stack.truncate(len);
         co.frames.last_mut().unwrap().top = if wanted.is_some() { fixed } else { end };
-        self.stack_truncate(fixed.max(end));
+        self.heap.bytes -= old_len.saturating_sub(len) * size_of::<Value>();
         Ok(())
     }
 
@@ -716,6 +748,19 @@ impl Vm {
             }};
         }
 
+        // B and C address a register only in some of the instructions that carry them, so the loop
+        // reads them where they are used rather than for every instruction.
+        macro_rules! rb {
+            ($i:expr) => {
+                window.base + b($i) as usize
+            };
+        }
+        macro_rules! rc {
+            ($i:expr) => {
+                window.base + c($i) as usize
+            };
+        }
+
         loop {
             self.safe_point();
             self.remaining = self.remaining.saturating_sub(1);
@@ -725,11 +770,9 @@ impl Vm {
             window.pc += 1;
             let opcode = op(i);
             let ra = window.base + a(i) as usize;
-            let rb = window.base + b(i) as usize;
-            let rc = window.base + c(i) as usize;
-            let one = ReturnTo::One(ra);
             match opcode {
                 OP_MOVE => {
+                    let rb = rb!(i);
                     let stack = self.registers();
                     stack[ra] = stack[rb];
                 }
@@ -741,7 +784,7 @@ impl Vm {
                     self.registers()[ra] = Value::Bool(b(i) != 0);
                     window.pc += usize::from(c(i) != 0);
                 }
-                OP_LOADNIL => self.registers()[ra..=rb].fill(Value::Nil),
+                OP_LOADNIL => self.registers()[ra..=rb!(i)].fill(Value::Nil),
                 OP_GETUPVAL | OP_SETUPVAL => {
                     let reference = self.heap.closure(window.function).upvalues[b(i) as usize];
                     let upvalue = *self.heap.upvalues.get(reference.into());
@@ -766,7 +809,7 @@ impl Vm {
                         (Value::Table(window.env), window.constants[bx(i) as usize])
                     } else {
                         let stack = self.registers();
-                        (stack[rb], rk!(stack, c(i)))
+                        (stack[rb!(i)], rk!(stack, c(i)))
                     };
                     if opcode == OP_SELF {
                         self.registers()[ra + 1] = object;
@@ -775,7 +818,7 @@ impl Vm {
                         Lookup::Value(value) => self.registers()[ra] = value,
                         Lookup::Call(fun) => {
                             self.store_pc(window);
-                            self.meta_call(fun, [object, key, Value::Nil], one)?;
+                            self.meta_call(fun, [object, key, Value::Nil], ReturnTo::One(ra))?;
                             return Ok(());
                         }
                     }
@@ -815,23 +858,25 @@ impl Vm {
                     // anyway (KahluaThread.java:339), landing past the frame in Java's object stack
                     // where the slot reads as null. So a slot this frame does not have reads as nil,
                     // and the missing `__unm` then raises "tried to call nil" as Kahlua does.
-                    let value = self.active().stack.get(rb).copied().unwrap_or(Value::Nil);
+                    let value = self.active().stack.get(rb!(i)).copied().unwrap_or(Value::Nil);
                     if let Value::Number(number) = value {
                         self.registers()[ra] = Value::Number(self.negate(number));
                     } else if let Some(number) = self.raw_number(value) {
                         self.registers()[ra] = Value::Number(self.negate(number));
                     } else {
                         self.store_pc(window);
-                        self.meta_call(self.meta(value, Name::Unm), [value, Value::Nil, Value::Nil], one)?;
+                        let fun = self.meta(value, Name::Unm);
+                        self.meta_call(fun, [value, Value::Nil, Value::Nil], ReturnTo::One(ra))?;
                         return Ok(());
                     }
                 }
                 OP_NOT => {
                     let stack = self.registers();
+                    let rb = rb!(i);
                     stack[ra] = Value::Bool(!stack[rb].truthy());
                 }
                 OP_LEN => {
-                    let value = self.get(rb);
+                    let value = self.get(rb!(i));
                     match value {
                         Value::Table(table) => {
                             let length = self.heap.table(table).len() as f64;
@@ -847,12 +892,13 @@ impl Vm {
                                 return Err(Error::runtime("__len not defined for operand"));
                             }
                             self.store_pc(window);
-                            self.meta_call(fun, [value, Value::Nil, Value::Nil], one)?;
+                            self.meta_call(fun, [value, Value::Nil, Value::Nil], ReturnTo::One(ra))?;
                             return Ok(());
                         }
                     }
                 }
                 OP_CONCAT => {
+                    let (rb, rc) = (rb!(i), rc!(i));
                     self.store_pc(window);
                     if self.concat(ra, rb, rc, self.get(rc))? == Flow::Frame {
                         return Ok(());
@@ -889,6 +935,7 @@ impl Vm {
                     }
                 }
                 OP_TESTSET => {
+                    let rb = rb!(i);
                     let stack = self.registers();
                     let value = stack[rb];
                     if value.truthy() != (c(i) == 0) {
@@ -926,18 +973,22 @@ impl Vm {
                     return Ok(());
                 }
                 OP_FORPREP | OP_FORLOOP => {
-                    let Value::Number(iter) = self.get(ra) else {
-                        return Err(self.for_number_error(self.get(ra)));
+                    // One access for the loop's three control slots: the hottest instruction of any
+                    // counted loop reads the counter, the limit and the step together.
+                    let stack = self.registers();
+                    let (iter, end, step) = (stack[ra], stack[ra + 1], stack[ra + 2]);
+                    let Value::Number(iter) = iter else {
+                        return Err(self.for_number_error(iter));
                     };
-                    let Value::Number(step) = self.get(ra + 2) else {
-                        return Err(self.for_number_error(self.get(ra + 2)));
+                    let Value::Number(step) = step else {
+                        return Err(self.for_number_error(step));
                     };
                     let mut jump = true;
                     if opcode == OP_FORPREP {
                         self.registers()[ra] = Value::Number(iter - step);
                     } else {
-                        let Value::Number(end) = self.get(ra + 1) else {
-                            return Err(self.for_number_error(self.get(ra + 1)));
+                        let Value::Number(end) = end else {
+                            return Err(self.for_number_error(end));
                         };
                         let iter = iter + step;
                         jump = if step > 0.0 { iter <= end } else { iter >= end };

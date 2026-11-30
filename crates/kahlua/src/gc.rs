@@ -10,11 +10,36 @@ enum Edge {
     Upvalue(UpRef),
 }
 
+/// The smallest pause the collector takes: it runs again once this much has been allocated, even
+/// where the live heap is smaller still.
+pub(crate) const MIN_PAUSE: usize = 1024 * 1024;
+
 impl Vm {
+    /// Collects when the pause since the last collection has been spent.
+    ///
+    /// The interpreter loop runs this for every instruction, so the whole condition is one
+    /// comparison: stress and a requested collection are held as a threshold of zero
+    /// ([`Self::pause`]) rather than as flags of their own to test here.
     pub(crate) fn safe_point(&mut self) {
-        if self.stress || self.collect_requested || self.heap.allocated >= self.heap.threshold {
+        if self.heap.allocated >= self.heap.threshold {
             self.collect();
         }
+    }
+
+    /// Asks for a collection at the next safe point, as `collectgarbage` does.
+    pub(crate) fn request_collection(&mut self) {
+        self.collect_requested = true;
+        self.heap.threshold = 0;
+    }
+
+    /// Sizes the next pause: nothing at all while stress or a request is outstanding, else the live
+    /// heap, which lets the heap double between collections.
+    pub(crate) fn pause(&mut self) {
+        self.heap.threshold = if self.stress || self.collect_requested {
+            0
+        } else {
+            self.heap.bytes.max(MIN_PAUSE)
+        };
     }
 
     pub(crate) fn collect(&mut self) {
@@ -105,8 +130,8 @@ impl Vm {
             + heap.protos.sweep(crate::vm::LoadedProto::allocation_size);
         heap.interner.sweep(&heap.strings);
         heap.allocated = 0;
-        heap.threshold = heap.bytes.max(1024 * 1024);
         self.collect_requested = false;
+        self.pause();
     }
 }
 

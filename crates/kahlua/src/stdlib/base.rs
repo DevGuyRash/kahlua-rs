@@ -307,7 +307,7 @@ fn collectgarbage(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     };
     match option.as_deref() {
         Some("step" | "collect") => {
-            ctx.vm.collect_requested = true;
+            ctx.vm.request_collection();
             Ok(Ret::Values(0))
         }
         Some("count") => {

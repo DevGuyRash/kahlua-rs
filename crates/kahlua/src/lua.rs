@@ -385,5 +385,6 @@ impl Lua {
 
     pub fn gc_stress(&mut self, enabled: bool) {
         self.vm.stress = enabled;
+        self.vm.pause();
     }
 }
