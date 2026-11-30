@@ -20,6 +20,11 @@ impl Vm {
         match value {
             Value::Table(table) => self.heap.table(table).metatable(),
             Value::Nil => None,
+            // One class metatable per object, as `__classmetatables` gives it, before the type's own.
+            Value::Userdata(user) => self
+                .heap
+                .userdata_metatable(user)
+                .or(self.metatables[value.kind() as usize]),
             _ => self.metatables[value.kind() as usize],
         }
     }

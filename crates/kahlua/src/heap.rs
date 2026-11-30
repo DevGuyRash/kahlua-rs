@@ -153,6 +153,9 @@ impl FnRef {
 pub(crate) struct Userdata {
     pub value: Box<dyn Any + Send>,
     pub bytes: usize,
+    /// Kahlua gives a Java object the metatable registered for its class in `__classmetatables`, so two
+    /// userdata of different classes have different metatables and a plain `new Object()` has none.
+    pub metatable: Option<TableRef>,
 }
 
 #[derive(Default)]
@@ -257,6 +260,21 @@ impl Heap {
         self.new_userdata_with_size(value, 0)
     }
 
+    /// Userdata of a class that has a metatable, as `RandomLib` registers one for `java.util.Random`.
+    pub fn new_userdata_with_metatable<T: Any + Send>(
+        &mut self,
+        value: T,
+        metatable: TableRef,
+    ) -> Result<UdRef, Error> {
+        let reference = self.new_userdata_with_size(value, 0)?;
+        self.userdata.get_mut(reference.into()).metatable = Some(metatable);
+        Ok(reference)
+    }
+
+    pub fn userdata_metatable(&self, reference: UdRef) -> Option<TableRef> {
+        self.userdata.get(reference.into()).metatable
+    }
+
     /// Charge an additional allocation owned by the userdata payload.
     pub fn new_userdata_with_size<T: Any + Send>(&mut self, value: T, bytes: usize) -> Result<UdRef, Error> {
         let bytes = bytes
@@ -271,6 +289,7 @@ impl Heap {
             .insert(Userdata {
                 value: Box::new(value),
                 bytes,
+                metatable: None,
             })
             .into())
     }
