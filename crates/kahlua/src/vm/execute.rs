@@ -168,21 +168,30 @@ impl Vm {
             ReturnTo::GenericFor { base, .. } => Some(base + 3),
             _ => None,
         };
-        // Everything this call reads of the coroutine it is pushing onto, in one arena access: the
-        // caller's frame, the open upvalues above the area it would reuse, and the stack's length.
-        let (previous, caller, highest_open, old_len, frames) = {
+        // Everything this call reads of the coroutine it is pushing onto, in one arena access, and
+        // as the numbers it wants rather than whole frames: a frame is wide, and copying one here
+        // costs more than the handful of fields that are read from it. `previous` is the caller's
+        // own area, which a tail call hands to its callee; `taking_over` is where that caller was
+        // returning to, which only a Lua callee inherits.
+        let (caller_slack, caller_base, previous, taking_over, highest_open, old_len, frames) = {
             let co = self.active();
-            let caller = co.frames.last().copied();
+            let caller = co.frames.last();
+            let of_caller = || caller.expect("a tail call has a frame");
             (
-                tail.then(|| caller.expect("a tail call has a frame")),
-                caller,
+                caller.map_or(0, |frame| frame.slack),
+                caller.map_or(0, |frame| frame.base),
+                tail.then(|| {
+                    let frame = of_caller();
+                    (frame.start, frame.shift, frame.base)
+                }),
+                replacing.then(|| of_caller().return_to),
                 co.open.last().map(|&(index, _)| index),
                 co.stack.len(),
                 co.frames.len(),
             )
         };
-        let start = if let Some(previous) = previous {
-            previous.start
+        let start = if let Some((previous_start, ..)) = previous {
+            previous_start
         } else if let Some(base) = reuse.filter(|&base| highest_open.is_none_or(|index| index < base)) {
             base
         } else {
@@ -206,10 +215,9 @@ impl Vm {
         // for the function value `returnBase` keeps. `pcall` is the one caller that spends no slot
         // on it, since the function it calls is already its own first argument
         // (`KahluaThread.pcall`: `oldBase = getTop() - nArguments - 1`).
-        let caller_slack = caller.map_or(0, |frame| frame.slack);
         let shift = match to {
-            ReturnTo::Tail => previous.map_or(1, |previous| previous.shift),
-            ReturnTo::Protected => (caller_slack + 1 + caller.map_or(0, |frame| frame.base)).saturating_sub(start),
+            ReturnTo::Tail => previous.map_or(1, |(_, shift, _)| shift),
+            ReturnTo::Protected => (caller_slack + 1 + caller_base).saturating_sub(start),
             _ => caller_slack + 1,
         };
         let slack = shift + below;
@@ -222,13 +230,13 @@ impl Vm {
         let growth = end.saturating_sub(old_len);
         self.heap
             .charge(growth * size_of::<Value>() + if replacing { 0 } else { size_of::<Frame>() })?;
-        if let Some(previous) = previous.filter(|_| highest_open.is_some()) {
-            self.close_upvalues(previous.base);
+        if let Some((_, _, previous_base)) = previous.filter(|_| highest_open.is_some()) {
+            self.close_upvalues(previous_base);
         }
         // Only a Lua callee takes over the frame, and with it where the caller was returning to; a
         // native keeps `Tail`, so its return pops the caller's frame as well.
-        if let Some(previous) = previous.filter(|_| replacing) {
-            to = previous.return_to;
+        if let Some(return_to) = taking_over {
+            to = return_to;
         }
         let co = self.active_mut();
         if end > old_len {
@@ -384,7 +392,12 @@ impl Vm {
         let frame = self.frame();
         match self.heap.native(frame.function).code {
             NativeCode::Host(function) => {
-                let result = function(&mut Ctx { vm: self, frame })?;
+                let result = function(&mut Ctx {
+                    vm: self,
+                    base: frame.base,
+                    top: frame.top,
+                    function: frame.function,
+                })?;
                 let count = match result {
                     Ret::Values(count) | Ret::Yield(count) => count,
                 };

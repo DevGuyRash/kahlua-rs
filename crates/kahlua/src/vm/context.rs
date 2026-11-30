@@ -1,8 +1,10 @@
 use super::{
-    Frame, NativeClosure, NativeCode, Vm,
+    NativeClosure, NativeCode, Vm,
     execute::CallStyle,
     meta::{Lookup, Name},
 };
+use std::mem::size_of;
+
 use crate::{Error, Heap, StrRef, TableRef, Value, ValueType, value::FnRef};
 
 /// The arguments and result stack of one native call.
@@ -12,26 +14,45 @@ use crate::{Error, Heap, StrRef, TableRef, Value, ValueType, value::FnRef};
 /// heap values the callback will need afterward, unless an existing root already owns them.
 pub struct Ctx<'a> {
     pub(crate) vm: &'a mut Vm,
-    pub(super) frame: Frame,
+    /// The three numbers of the running frame a native reads: where its arguments start, where they
+    /// end and its own result area begins, and the closure it was called as. A whole frame is wide
+    /// and copying one into every native call costs more than these.
+    pub(super) base: usize,
+    pub(super) top: usize,
+    pub(super) function: FnRef,
 }
 
 impl Ctx<'_> {
     pub fn nargs(&self) -> usize {
-        self.frame.top - self.frame.base
+        self.top - self.base
     }
 
     pub fn arg(&self, n: usize) -> Value {
         if n == 0 || n > self.nargs() {
             Value::Nil
         } else {
-            self.vm.active().stack[self.frame.base + n - 1]
+            self.vm.active().stack[self.base + n - 1]
         }
     }
 
     pub fn push(&mut self, value: Value) -> Result<(), Error> {
-        let index = self.vm.active().stack.len();
-        self.vm.stack_resize(index + 1)?;
-        self.vm.set(index, value);
+        // Every native result goes on the stack through here, so the limit, the charge and the
+        // write take one reading of the coroutine and a push, where `stack_resize` would take
+        // three readings and grow the stack a slot at a time.
+        let (slack, len) = {
+            let co = self.vm.active();
+            (co.frames.last().map_or(0, |frame| frame.slack), co.stack.len())
+        };
+        if len + 1 + slack > self.vm.max_stack {
+            return Err(Error::of(crate::ErrorKind::StackOverflow, "Stack overflow"));
+        }
+        self.vm.heap.charge(size_of::<Value>())?;
+        self.vm
+            .heap
+            .coroutines
+            .get_mut(self.vm.current.into())
+            .stack
+            .push(value);
         Ok(())
     }
 
@@ -46,7 +67,7 @@ impl Ctx<'_> {
     /// value by pushing it once and overwriting that slot each time round a loop, rather than
     /// pushing a slot per iteration.
     pub fn pushed(&self) -> usize {
-        self.vm.active().stack.len() - self.frame.top
+        self.vm.active().stack.len() - self.top
     }
 
     /// A value this native pushed, read back after a call that may have collected.
@@ -54,13 +75,13 @@ impl Ctx<'_> {
         self.vm
             .active()
             .stack
-            .get(self.frame.top + index)
+            .get(self.top + index)
             .copied()
             .unwrap_or(Value::Nil)
     }
 
     pub fn replace_pushed(&mut self, index: usize, value: Value) -> Result<(), Error> {
-        let at = self.frame.top + index;
+        let at = self.top + index;
         if at >= self.vm.active().stack.len() {
             return Err(Error::runtime("invalid pushed value index"));
         }
@@ -70,7 +91,7 @@ impl Ctx<'_> {
 
     /// Keeps `count` pushed values, dropping the rest or padding with nil: Kahlua's `setTop`.
     pub fn set_pushed(&mut self, count: usize) -> Result<(), Error> {
-        self.vm.stack_resize(self.frame.top + count)
+        self.vm.stack_resize(self.top + count)
     }
 
     /// Makes this call's own area hold `count` values, over its arguments: `LuaCallFrame.setTop`.
@@ -80,12 +101,12 @@ impl Ctx<'_> {
     /// The arguments are gone afterwards, so read them first, write the results with
     /// [`Self::set_slot`], and return `Ret::Values(count)`. Not to be mixed with [`Self::push`].
     pub fn set_top(&mut self, count: usize) -> Result<(), Error> {
-        self.vm.stack_resize(self.frame.base + count)
+        self.vm.stack_resize(self.base + count)
     }
 
     /// Writes slot `index` of this call's own area, counted from zero: `LuaCallFrame.set`.
     pub fn set_slot(&mut self, index: usize, value: Value) -> Result<(), Error> {
-        let at = self.frame.base + index;
+        let at = self.base + index;
         if at >= self.vm.active().stack.len() {
             return Err(Error::runtime("invalid result index"));
         }
@@ -96,7 +117,7 @@ impl Ctx<'_> {
     pub fn upvalue(&self, i: usize) -> Value {
         self.vm
             .heap
-            .native(self.frame.function)
+            .native(self.function)
             .upvalues
             .get(i)
             .copied()
@@ -104,7 +125,7 @@ impl Ctx<'_> {
     }
 
     pub fn set_upvalue(&mut self, i: usize, value: Value) -> Result<(), Error> {
-        let closure = self.vm.heap.natives.get_mut(self.frame.function.arena_handle());
+        let closure = self.vm.heap.natives.get_mut(self.function.arena_handle());
         let slot = closure
             .upvalues
             .get_mut(i)
