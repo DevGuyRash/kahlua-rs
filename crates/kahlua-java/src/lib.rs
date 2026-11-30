@@ -19,5 +19,10 @@
 
 #![forbid(unsafe_code)]
 
+mod big;
+mod cast;
+mod dtoa;
 pub mod strict;
 
+pub use cast::{double_hash_code, double_to_int, double_to_long, double_to_short, string_hash_code};
+pub use dtoa::{double_to_string, number_to_string};
