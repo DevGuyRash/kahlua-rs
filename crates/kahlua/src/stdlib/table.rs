@@ -102,6 +102,7 @@ fn concat(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     };
     let mut buffer = Vec::new();
     for index in first..=last {
+        ctx.poll_interrupt()?;
         let table = table_of(table, java::TABLE_RAWGET)?;
         if index > first {
             buffer.extend_from_slice(&separator);
@@ -134,6 +135,7 @@ fn insert(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     // __newindex in play, and re-reads the border after the position was taken from it.
     let len = length(ctx, table);
     for index in (position..=len).rev() {
+        ctx.poll_interrupt()?;
         let value = ctx.index(Value::Table(table), key(index))?;
         ctx.set_index(Value::Table(table), key(index + 1), value)?;
     }
@@ -155,6 +157,7 @@ fn remove(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     ctx.push(removed)?;
     let len = length(ctx, table);
     for index in position..len {
+        ctx.poll_interrupt()?;
         let value = ctx.index(Value::Table(table), key(index + 1))?;
         ctx.set_index(Value::Table(table), key(index), value)?;
     }

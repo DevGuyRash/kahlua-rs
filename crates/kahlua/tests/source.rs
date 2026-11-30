@@ -156,3 +156,30 @@ fn the_modulo_operator_truncates_the_quotient_with_javas_saturating_cast() {
     // disagree past 2^31 in Kahlua too. The port reproduces both sides.
     assert_eq!(number("return 2147483648 % 1"), 0.0);
 }
+
+#[test]
+fn an_array_and_a_table_print_as_their_java_classes_do() {
+    // KahluaTableImpl.toString is "table 0x" and a decimal identity hash; KahluaArray inherits Object.toString,
+    // "se.krka.kahlua.vm.KahluaArray@" and a hexadecimal one.
+    let results = run("return tostring({}):match('^table 0x%d+$') ~= nil, \
+         tostring(table.newarray()):match('^se%.krka%.kahlua%.vm%.KahluaArray@%x+$') ~= nil");
+    assert_eq!(results, vec![Value::Bool(true), Value::Bool(true)]);
+}
+
+#[test]
+fn the_interrupt_stops_a_native_loop_over_a_huge_range() {
+    // table.insert at a position far below the border shifts about 2^31 entries in Kahlua, with no Lua
+    // instruction in between; the host's interrupt must still stop it.
+    let mut lua = Lua::new_bare();
+    let flag = lua.interrupt_handle();
+    let raiser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let chunk = lua
+        .load("local t = {1} table.insert(t, -2147483648, 2)", "huge")
+        .expect("compiles");
+    let error = lua.call(chunk, &[]).expect_err("interrupted");
+    raiser.join().unwrap();
+    assert_eq!(error.kind, kahlua::ErrorKind::Interrupt, "{error}");
+}

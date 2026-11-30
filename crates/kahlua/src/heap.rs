@@ -309,6 +309,9 @@ impl Heap {
             // Java's string concatenation calls String.valueOf, which is Double.toString: "NaN",
             // "Infinity", "3.0", "1.0E7". This is not Lua's tostring, which would give "3" and "1e+07".
             Value::Number(n) => kahlua_java::double_to_string(n),
+            // `KahluaArray` does not override `toString`, so it prints as Java's `Object.toString`;
+            // `KahluaTableImpl` prints "table 0x" and its identity hash in decimal.
+            Value::Table(t) if self.table(t).is_array() => format!("se.krka.kahlua.vm.KahluaArray@{:x}", t.index),
             Value::Table(t) => format!("table 0x{}", t.index),
             Value::Function(f) if f.is_native() => self.native(f).name.to_string(),
             Value::Function(f) => {

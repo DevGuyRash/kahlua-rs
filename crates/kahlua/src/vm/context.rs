@@ -233,6 +233,16 @@ impl Ctx<'_> {
         self.heap().intern(&fallback).map(Value::Str)
     }
 
+    /// Fails with [`crate::ErrorKind::Interrupt`] once the host has raised the interrupt flag. The interpreter
+    /// checks the flag at calls and backward jumps; a native function that loops over input of any size
+    /// (`table.insert` shifting a long table, `table.concat`) checks it here, so a deadline stops it too.
+    pub fn poll_interrupt(&self) -> Result<(), Error> {
+        if self.vm.interrupt.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::of(crate::ErrorKind::Interrupt, "interrupted"));
+        }
+        Ok(())
+    }
+
     pub fn error_str(&mut self, message: impl Into<String>) -> Error {
         Error::runtime(message)
     }
