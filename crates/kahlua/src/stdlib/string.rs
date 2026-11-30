@@ -1462,7 +1462,7 @@ mod tests {
     fn fails(lua: &mut Lua, name: &str, args: &[Value]) -> String {
         let function = library(lua, name);
         let error = lua.call(function, args).unwrap_err();
-        error.message().unwrap_or("<value>").to_string()
+        error.message.as_deref().unwrap_or("<value>").to_string()
     }
 
     fn number(value: f64) -> Value {

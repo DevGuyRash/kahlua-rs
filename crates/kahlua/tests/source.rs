@@ -79,7 +79,7 @@ fn negating_nil_or_a_boolean_reads_a_register_the_frame_does_not_have() {
         let chunk = lua.load(source, "test").expect("compiles and loads");
         lua.pin(chunk);
         let error = lua.call(chunk, &[]).unwrap_err();
-        assert_eq!(error.message(), Some("tried to call nil"), "{source}");
+        assert_eq!(error.message.as_deref(), Some("tried to call nil"), "{source}");
     }
     // pcall catches it like any other Lua error, and nothing about it is a panic.
     assert_eq!(

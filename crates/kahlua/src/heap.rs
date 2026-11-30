@@ -429,12 +429,12 @@ mod tests {
         lua.set_memory_limit(used);
         let error = lua.heap_mut().new_table().unwrap_err();
         // docs/architecture.md specifies this port-specific error.
-        assert_eq!(error.message(), Some("not enough memory"));
+        assert_eq!(error.message.as_deref(), Some("not enough memory"));
         let error = lua
             .heap_mut()
             .rawset(table, Value::Number(1.0), Value::Bool(true))
             .unwrap_err();
-        assert_eq!(error.message(), Some("not enough memory"));
+        assert_eq!(error.message.as_deref(), Some("not enough memory"));
         assert!(lua.heap().table(table).is_empty());
         assert_eq!(lua.heap().memory_used(), used);
     }

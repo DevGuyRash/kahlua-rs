@@ -73,11 +73,6 @@ impl Error {
             trace_prefix: None,
         }
     }
-
-    /// The message as a borrow. Same as `self.message.as_deref()`.
-    pub fn message(&self) -> Option<&str> {
-        self.message.as_deref()
-    }
 }
 
 impl fmt::Display for Error {

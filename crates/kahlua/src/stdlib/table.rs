@@ -236,7 +236,7 @@ mod tests {
 
     fn failure(lua: &mut Lua, name: &str, args: &[Value]) -> String {
         let error = call(lua, name, args).unwrap_err();
-        error.message().unwrap_or("<raised value>").to_string()
+        error.message.as_deref().unwrap_or("<raised value>").to_string()
     }
 
     fn text(lua: &Lua, value: Value) -> String {
