@@ -241,12 +241,11 @@ impl Table {
     /// A sequential integer key already has an index in the insertion-ordered entries. Only
     /// keys stored elsewhere need a hash entry. Reinserted keys can occur in either location.
     fn position(&self, key: Key) -> Option<usize> {
-        if let Some(at) = key.array_slot() {
-            if let Some(Some((Value::Number(stored), _))) = self.entries.get(at).map(|entry| entry.pair) {
-                if stored.to_bits() == key.bits {
-                    return Some(at);
-                }
-            }
+        if let Some(at) = key.array_slot()
+            && let Some(Some((Value::Number(stored), _))) = self.entries.get(at).map(|entry| entry.pair)
+            && stored.to_bits() == key.bits
+        {
+            return Some(at);
         }
         self.positions.get(&key).copied()
     }
@@ -314,10 +313,10 @@ impl Table {
     /// and reuse of arena slots without invalidation or keeping heap objects alive.
     #[inline(always)]
     pub(crate) fn field(&self, key: crate::StrRef, hint: &mut usize) -> Value {
-        if let Some(Some((Value::Str(stored), value))) = self.entries.get(*hint).map(|entry| entry.pair) {
-            if stored == key {
-                return value;
-            }
+        if let Some(Some((Value::Str(stored), value))) = self.entries.get(*hint).map(|entry| entry.pair)
+            && stored == key
+        {
+            return value;
         }
         if self.positions.is_empty() {
             return Value::Nil;
@@ -341,11 +340,11 @@ impl Table {
     /// An existing field can be overwritten without indexing the table again, charging an
     /// allocation, or consulting __newindex. The caller uses the normal assignment for a miss.
     pub(crate) fn replace_at(&mut self, at: usize, key: Value, value: Value) -> bool {
-        if let Some(Some((stored, held))) = self.entries.get_mut(at).map(|entry| entry.pair.as_mut()) {
-            if *stored == key {
-                *held = value;
-                return true;
-            }
+        if let Some(Some((stored, held))) = self.entries.get_mut(at).map(|entry| entry.pair.as_mut())
+            && *stored == key
+        {
+            *held = value;
+            return true;
         }
         false
     }

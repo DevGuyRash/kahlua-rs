@@ -423,10 +423,8 @@ impl<'a> Matcher<'a> {
             let matched = s < self.end && self.single_match(at(self.src, s), p, ep);
             match ascii(at(self.pat, ep)) {
                 b'?' => {
-                    if matched {
-                        if let Some(result) = self.do_match(s + 1, ep + 1)? {
-                            return Ok(Some(result));
-                        }
+                    if matched && let Some(result) = self.do_match(s + 1, ep + 1)? {
+                        return Ok(Some(result));
                     }
                     p = ep + 1;
                     continue;
