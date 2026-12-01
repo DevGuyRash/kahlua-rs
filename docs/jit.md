@@ -39,3 +39,9 @@ The `unsafe` code lives in `vm/jit.rs`, the one module where the crate allows it
 ## Switching it
 
 `KAHLUA_JIT` in the environment of a process sets the tier for every state it creates: `off` runs the interpreter alone, `eager` compiles every prototype the first time it runs (the test suites run this way to put every instruction through compiled code), and anything else, or nothing, uses the hot threshold. `Lua::set_jit` sets it for one state.
+
+## Measured
+
+On ZedWatch's arena (`normal-trio`, one round, callgrind instruction counts) the tier as it stands does not pay for itself on top of the threaded interpreter. The interpreter alone runs the scenario in 62.4 billion instructions; with the tier, 78.4 billion. Compilation is 9.3 of them (223 prototypes, about 40,000 instructions, 1.6 s with Cranelift's optimizer and backtracking allocator; 0.5 s with neither, for slower code). Compiled code runs about ten Lua instructions per entry, because this code calls a function every ten instructions or so and calls are handed back, and compiled code with its helpers (17.4 billion) does the work of about 22.7 billion of the threaded interpreter's: the cost of these instructions is loading and storing tagged values and finding table fields, which compiled code does the same way, rather than dispatch, which the threaded interpreter already makes cheap.
+
+A tier that wins here has to keep calls in compiled code, keep numbers in machine registers across instructions (so their tags are checked once), and cache table fields by shape at each access site. The tier is therefore off the default build until it does.
