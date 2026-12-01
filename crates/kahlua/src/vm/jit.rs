@@ -136,19 +136,70 @@ impl Code {
 pub(crate) struct State {
     pub mode: Jit,
     compiler: Option<Option<Box<Compiler>>>,
+    /// What the tier did, kept and printed at the end when `KAHLUA_JIT_STATS` is set.
+    stats: Option<Box<Stats>>,
+}
+
+#[derive(Default)]
+struct Stats {
+    compiled: u64,
+    failed: u64,
+    words: u64,
+    code_bytes: u64,
+    compile: std::time::Duration,
+    entries: u64,
+    counted: u64,
+    exits: std::collections::BTreeMap<u32, u64>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        let Some(stats) = &self.stats else { return };
+        let mut exits: Vec<_> = stats.exits.iter().collect();
+        exits.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+        let exits: Vec<_> = exits.iter().take(12).map(|(op, n)| format!("{op}:{n}")).collect();
+        eprintln!(
+            "JIT compiled={} failed={} words={} code_bytes={} compile_ms={:.1} entries={} counted={} exits_by_opcode={}",
+            stats.compiled,
+            stats.failed,
+            stats.words,
+            stats.code_bytes,
+            stats.compile.as_secs_f64() * 1000.0,
+            stats.entries,
+            stats.counted,
+            exits.join(",")
+        );
+    }
 }
 
 impl State {
     pub fn new(mode: Jit) -> Self {
-        Self { mode, compiler: None }
+        Self {
+            mode,
+            compiler: None,
+            stats: std::env::var_os("KAHLUA_JIT_STATS").map(|_| Box::default()),
+        }
     }
 
     fn compile(&mut self, proto: &LoadedProto, executable: &[bool]) -> Option<Code> {
+        let started = std::time::Instant::now();
         let compiler = self
             .compiler
             .get_or_insert_with(|| Compiler::new().map(Box::new))
             .as_mut()?;
-        compiler.compile(proto, executable)
+        let code = compiler.compile(proto, executable);
+        if let Some(stats) = &mut self.stats {
+            stats.compile += started.elapsed();
+            stats.words += proto.code.len() as u64;
+            match &code {
+                Some(code) => {
+                    stats.compiled += 1;
+                    stats.code_bytes += code.len as u64;
+                }
+                None => stats.failed += 1,
+            }
+        }
+        code
     }
 }
 
@@ -203,6 +254,12 @@ impl Vm {
         // nothing the code does or calls changes the stack's length or moves it. `frame` outlives the
         // call, and `self` is not used until it returns.
         let next = unsafe { entry(&mut frame, stack.wrapping_add(base), pc) };
+        if let Some(stats) = &mut self.jit.stats {
+            stats.entries += 1;
+            stats.counted += self.remaining - frame.remaining;
+            let word = self.heap.protos.get(proto.into()).code.get(next as usize).copied().unwrap_or(0);
+            *stats.exits.entry(op(word)).or_default() += 1;
+        }
         self.remaining = frame.remaining;
         Some(next as usize)
     }
