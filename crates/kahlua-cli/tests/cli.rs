@@ -310,3 +310,16 @@ fn the_zomboid_profile_adds_the_installs_media_lua_folders() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert_eq!(stdout(&output), "from my root\n", "a --root shadows the install");
 }
+
+#[test]
+fn stats_report_the_instructions_a_worker_ran() {
+    // `luac5.1 -l` lists eight instructions: four LOADK, FORPREP, ADD, FORLOOP and RETURN. Ten
+    // iterations run ADD and FORLOOP ten times each, and FORLOOP once more to leave the loop.
+    let output = kahlua(&["-e", "local s = 0 for i = 1, 10 do s = s + i end", "--stats"]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let line = stderr(&output);
+    assert!(
+        line.contains("kahlua: worker 0: ") && line.contains(" s, 27 instructions"),
+        "{line}"
+    );
+}

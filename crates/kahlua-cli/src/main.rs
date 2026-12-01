@@ -34,6 +34,7 @@ options:
   --instructions N    stop a worker after N virtual machine instructions
   --memory BYTES      stop a worker when its live storage would pass BYTES
   --deadline SECONDS  interrupt every worker still running after SECONDS
+  --stats             print each worker's wall time and virtual machine instructions to stderr
 
 exit codes: 0 the script returned, 1 it raised an error, 2 a limit stopped it (instructions,
             memory, an interrupt or the deadline), 3 a worker panicked, 64 these arguments
@@ -74,6 +75,7 @@ struct Options {
     instructions: Option<u64>,
     memory: Option<usize>,
     deadline: Option<Duration>,
+    stats: bool,
     args: Vec<String>,
 }
 
@@ -96,6 +98,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         instructions: None,
         memory: None,
         deadline: None,
+        stats: false,
         args: Vec::new(),
     };
     let mut game = None;
@@ -106,6 +109,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--workers" => options.workers = number(&next(&mut rest, "--workers")?, "--workers")?,
             "--profile" => profile = next(&mut rest, "--profile")?,
             "--game" => game = Some(PathBuf::from(next(&mut rest, "--game")?)),
+            "--stats" => options.stats = true,
             "--instructions" => {
                 options.instructions = Some(number(&next(&mut rest, "--instructions")?, "--instructions")?);
             }
@@ -245,6 +249,15 @@ fn execute(options: &Options) -> ExitCode {
             for line in &result.lines {
                 print_line(line);
             }
+        }
+    }
+    if options.stats {
+        for (worker, result) in results.iter().enumerate() {
+            eprintln!(
+                "kahlua: worker {worker}: {:.3} s, {} instructions",
+                result.wall_time.as_secs_f64(),
+                result.instructions
+            );
         }
     }
     for (worker, result) in results.iter().enumerate() {
