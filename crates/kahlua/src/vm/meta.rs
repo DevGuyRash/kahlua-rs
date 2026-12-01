@@ -281,7 +281,7 @@ impl Vm {
         Ok(Some(false))
     }
 
-    fn comparison_meta(&self, lhs: Value, rhs: Value, name: Name) -> Value {
+    pub(super) fn comparison_meta(&self, lhs: Value, rhs: Value, name: Name) -> Value {
         let left = self.meta(lhs, name);
         if left == self.meta(rhs, name) { left } else { Value::Nil }
     }

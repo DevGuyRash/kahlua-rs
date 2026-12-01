@@ -779,7 +779,19 @@ impl Vm {
 
         loop {
             self.safe_point();
-            let Some(i) = super::threaded::batch(self, window)? else {
+            // Compiled code runs from here to the first instruction it hands back; the interpreter does
+            // that one alone and comes back here, so compiled code picks up again after it.
+            #[cfg(jit)]
+            let single = match self.jit_enter(window.proto, window.function, window.env, window.base, window.pc) {
+                Some(pc) => {
+                    window.pc = pc;
+                    true
+                }
+                None => false,
+            };
+            #[cfg(not(jit))]
+            let single = false;
+            let Some(i) = super::threaded::batch(self, window, single)? else {
                 continue;
             };
             let proto = self.heap.protos.get(window.proto.into());

@@ -57,7 +57,9 @@ enum End {
     BadFor(usize, Value),
 }
 
-pub(super) fn batch(vm: &mut Vm, window: &mut Window) -> Result<Option<u32>, Error> {
+/// Runs the frame's instructions until one needs the slow path, whose word it answers. With `single`
+/// (after compiled code handed one instruction back) it runs that one instruction and returns.
+pub(super) fn batch(vm: &mut Vm, window: &mut Window, single: bool) -> Result<Option<u32>, Error> {
     let proto = vm.heap.protos.get(window.proto.into());
     if let Program::Threaded(code) = &proto.code {
         if let Some(inst) = code.get(window.pc) {
@@ -111,7 +113,7 @@ pub(super) fn batch(vm: &mut Vm, window: &mut Window) -> Result<Option<u32>, Err
         open_above,
         extra_steps: 0,
     };
-    let batch_size = if vm.stress { 1 } else { 64 };
+    let batch_size = if vm.stress || single { 1 } else { 64 };
     loop {
         let start = window.pc;
         if start >= proto.code.len() {
@@ -147,10 +149,16 @@ pub(super) fn batch(vm: &mut Vm, window: &mut Window) -> Result<Option<u32>, Err
                     checkpoint(&vm.interrupt, vm.instruction_limit, vm.remaining)?;
                 }
                 window.pc = pc.wrapping_add_signed(offset);
+                // A loop of a compiled prototype, or one that has just grown hot, goes back to the
+                // loop's top, where compiled code takes it over.
+                #[cfg(jit)]
+                if offset < 0 && super::jit::wants_loop(&vm.jit, vm.instruction_limit.is_some(), &proto.jit) {
+                    return Ok(None);
+                }
             }
             End::BadFor(_, v) => return Err(vm.for_number_error(v)),
         }
-        if vm.stress {
+        if vm.stress || single {
             return Ok(None);
         }
     }
