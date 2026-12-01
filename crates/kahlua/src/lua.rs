@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    Clock, CoRef, Error, ErrorKind, FnRef, Heap, NativeFn, Proto, TableRef, UdRef, Value, ValueType,
+    Clock, CoRef, Error, ErrorKind, FnRef, Heap, Jit, NativeFn, Proto, TableRef, UdRef, Value, ValueType,
     heap::OUT_OF_MEMORY,
     output::Output,
     vm::{Coroutine, Name, NativeClosure, NativeCode, Vm},
@@ -90,6 +90,8 @@ impl Lua {
                 clock: Clock::Real,
                 dialect: crate::Dialect::default(),
                 output: Output::default(),
+                #[cfg(jit)]
+                jit: crate::vm::jit_state(Jit::from_env()),
             },
             state: next_state_id(),
             next_pin: 0,
@@ -391,5 +393,15 @@ impl Lua {
     pub fn gc_stress(&mut self, enabled: bool) {
         self.vm.stress = enabled;
         self.vm.pause();
+    }
+
+    /// Sets how this state uses the JIT tier. A state starts in the mode `KAHLUA_JIT` asks for.
+    pub fn set_jit(&mut self, mode: Jit) {
+        #[cfg(jit)]
+        {
+            self.vm.jit.mode = mode;
+        }
+        #[cfg(not(jit))]
+        let _ = mode;
     }
 }

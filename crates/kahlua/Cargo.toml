@@ -7,9 +7,20 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+default = ["jit"]
+# The JIT tier (docs/jit.md). It runs on x86-64 Unix; elsewhere the feature builds and does nothing.
+jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-native", "dep:libc"]
+
 [dependencies]
 kahlua-java = { path = "../kahlua-java" }
 kahlua-compiler = { path = "../kahlua-compiler" }
+
+[target.'cfg(all(unix, target_arch = "x86_64"))'.dependencies]
+cranelift-codegen = { version = "0.136", optional = true }
+cranelift-frontend = { version = "0.136", optional = true }
+cranelift-native = { version = "0.136", optional = true }
+libc = { version = "0.2", optional = true }
 
 [lints]
 workspace = true

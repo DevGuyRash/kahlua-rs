@@ -67,6 +67,8 @@ impl Vm {
                 vararg: current.is_vararg,
                 registers: current.max_stack_size.into(),
                 upvalues: current.num_upvalues.into(),
+                #[cfg(jit)]
+                jit: Default::default(),
             };
             let bytes = loaded.allocation_size();
             let reference = self.heap.new_proto(loaded, bytes)?;

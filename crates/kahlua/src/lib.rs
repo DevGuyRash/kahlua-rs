@@ -1,6 +1,8 @@
 //! kahlua-rs: an unofficial Rust port of Kahlua2, the Lua 5.1 virtual machine for Java.
 
-#![forbid(unsafe_code)]
+// The JIT tier's module (`vm/jit.rs`) is the one place with `unsafe` code, and only with the tier.
+#![cfg_attr(not(jit), forbid(unsafe_code))]
+#![cfg_attr(jit, deny(unsafe_code))]
 
 mod clock;
 mod dialect;
@@ -30,4 +32,4 @@ pub use stack::{LARGE_STACK, run_on_large_stack};
 pub use string::LuaStr;
 pub use table::{Table, TableCursor};
 pub use value::{CoRef, FnRef, StrRef, TableRef, UdRef, Value, ValueType};
-pub use vm::{Ctx, NativeFn, Ret};
+pub use vm::{Ctx, Jit, NativeFn, Ret};

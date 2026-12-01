@@ -31,17 +31,19 @@ macro_rules! references {
 
 references!(StrRef, TableRef, FnRef, CoRef, UdRef, ProtoRef, UpRef);
 
+/// A one-byte tag and the payload at offset 8: compiled code (`vm/jit.rs`) reads values by this layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C, u8)]
 pub enum Value {
     #[default]
-    Nil,
-    Bool(bool),
-    Number(f64),
-    Str(StrRef),
-    Table(TableRef),
-    Function(FnRef),
-    Thread(CoRef),
-    Userdata(UdRef),
+    Nil = 0,
+    Bool(bool) = 1,
+    Number(f64) = 2,
+    Str(StrRef) = 3,
+    Table(TableRef) = 4,
+    Function(FnRef) = 5,
+    Thread(CoRef) = 6,
+    Userdata(UdRef) = 7,
 }
 
 const _: () = assert!(std::mem::size_of::<Value>() == 16);

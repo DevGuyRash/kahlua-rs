@@ -1,6 +1,6 @@
 # kahlua-rs
 
-kahlua-rs is an unofficial Rust port of [Kahlua2](https://github.com/krka/kahlua2), the Lua 5.1 virtual machine for Java that Project Zomboid embeds. It runs the same programs with the same results as Kahlua2, and adds what a Rust embedding does better: a tracing garbage collector, deterministic table order and math, memory, instruction and call-depth limits that raise catchable errors, an interrupt flag, worker threads that each own an interpreter, and no `unsafe` code.
+kahlua-rs is an unofficial Rust port of [Kahlua2](https://github.com/krka/kahlua2), the Lua 5.1 virtual machine for Java that Project Zomboid embeds. It runs the same programs with the same results as Kahlua2, and adds what a Rust embedding does better: a tracing garbage collector, deterministic table order and math, memory, instruction and call-depth limits that raise catchable errors, an interrupt flag, worker threads that each own an interpreter, and a JIT tier that compiles hot functions to machine code with Cranelift while giving the same results, instruction counts and errors as the interpreter.
 
 It is not affiliated with Kahlua2's author, with LuaJ, with Lua.org or with The Indie Stone. See [NOTICE](NOTICE).
 
@@ -60,10 +60,11 @@ The port departs from Kahlua2 on purpose in a few places, each documented where 
 
 ## Develop
 
-The workspace has no dependencies outside itself, and builds offline. Rust 1.85 or newer is required. Check a change with:
+Rust 1.96 or newer is required. The JIT tier ([docs/jit.md](docs/jit.md)) is the `kahlua` crate's default feature `jit` and brings in Cranelift; with `default-features = false` the workspace has no dependencies outside itself and no `unsafe` code. Check a change with:
 
 ```sh
 cargo test --workspace
+KAHLUA_JIT=eager cargo test --workspace
 KAHLUA_GC_STRESS=1 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check

@@ -1,6 +1,8 @@
 mod context;
 mod decode;
 mod execute;
+#[cfg(jit)]
+mod jit;
 mod meta;
 mod numeric;
 mod registers;
@@ -23,6 +25,36 @@ pub use context::Ctx;
 pub(crate) use meta::Name;
 
 pub type NativeFn = fn(&mut Ctx<'_>) -> Result<Ret, Error>;
+
+/// How a state uses the JIT tier (`docs/jit.md`). Without the tier (the `jit` feature off, or a
+/// platform it does not run on) every mode runs the interpreter alone.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Jit {
+    /// The interpreter alone.
+    Off,
+    /// Compile a prototype once it is hot.
+    #[default]
+    Hot,
+    /// Compile every prototype the first time it runs.
+    Eager,
+}
+
+/// A new state's JIT tier.
+#[cfg(jit)]
+pub(crate) fn jit_state(mode: Jit) -> jit::State {
+    jit::State::new(mode)
+}
+
+impl Jit {
+    /// The mode `KAHLUA_JIT` asks for: `off`, `eager`, or anything else for [`Jit::Hot`].
+    pub fn from_env() -> Self {
+        match std::env::var("KAHLUA_JIT").as_deref() {
+            Ok("off") => Self::Off,
+            Ok("eager") => Self::Eager,
+            _ => Self::Hot,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ret {
@@ -64,6 +96,9 @@ pub(crate) struct LoadedProto {
     pub vararg: bool,
     pub registers: usize,
     pub upvalues: usize,
+    /// Its place in the JIT tier; not counted as heap memory, so the tier moves no collection.
+    #[cfg(jit)]
+    pub(crate) jit: jit::Slot,
 }
 
 impl LoadedProto {
@@ -246,6 +281,8 @@ pub(crate) struct Vm {
     pub clock: Clock,
     pub dialect: crate::Dialect,
     pub output: Output,
+    #[cfg(jit)]
+    pub(crate) jit: jit::State,
 }
 
 impl Vm {

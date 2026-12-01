@@ -10,7 +10,8 @@ rust-version = "1.96"
 repository = "https://github.com/DevGuyRash/kahlua-rs"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Every crate forbids `unsafe` itself; `kahlua` allows it only in the JIT tier's module.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

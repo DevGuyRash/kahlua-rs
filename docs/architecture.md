@@ -1,6 +1,6 @@
 # kahlua-rs architecture
 
-kahlua-rs is an unofficial Rust port of Kahlua2 (Kristofer Karlsson's Lua 5.1 virtual machine for Java, MIT). It runs the same programs with the same results as Kahlua2, and it adds what a Rust embedding can do better: a real tracing garbage collector, deterministic iteration and math, memory and instruction limits, Send states for one-interpreter-per-thread use, and no `unsafe`.
+kahlua-rs is an unofficial Rust port of Kahlua2 (Kristofer Karlsson's Lua 5.1 virtual machine for Java, MIT). It runs the same programs with the same results as Kahlua2, and it adds what a Rust embedding can do better: a real tracing garbage collector, deterministic iteration and math, memory and instruction limits, Send states for one-interpreter-per-thread use, and a JIT tier that leaves every result, count and error as the interpreter has it.
 
 This document is the contract every part of the port is built against. Where it says "as Kahlua", the upstream Java source (`krka/kahlua2`, MIT) is the specification. Where Project Zomboid's modified Kahlua differs from upstream, the difference lives only in `kahlua-pz` and is reproduced from observed behaviour; nothing from the game's own code is copied.
 
@@ -14,7 +14,7 @@ This document is the contract every part of the port is built against. Where it 
 | `kahlua-pz` | the Project Zomboid profile: the game's own `stdlib.lua` read from the install, the globals the game has and lacks, seeded game functions | `kahlua` |
 | `kahlua-cli` | the `kahlua` binary: run a file or `-e` chunk in N workers through `kahlua::pool`, under the module roots, limits and profile asked for; the upstream test suite runner | `kahlua`, `kahlua-pz` |
 
-No crate depends on anything outside this workspace. `#![forbid(unsafe_code)]` in every crate.
+Without the JIT tier no crate depends on anything outside this workspace, and every crate forbids `unsafe` code. The tier (the `kahlua` crate's default feature `jit`, [jit.md](jit.md)) depends on Cranelift and `libc`, and its one module, `vm/jit.rs`, is where `unsafe` is allowed.
 
 ## Values
 
@@ -74,6 +74,8 @@ The loader can simplify short numeric functions for specific argument counts. It
 
 The loader selects Rust instruction handlers and common adjacent pairs from the validated bytecode. Each handler can pass control directly to its successor within a block of up to 64 words. A slow operation resumes at its original instruction. The VM accounts for instructions actually executed and checks the interrupt flag and budget on backward jumps and calls. GC stress uses one-word blocks. A chunk loaded under a memory limit keeps its packed bytecode and decodes one word at a time.
 
+Hot prototypes run in compiled code (the JIT tier, [jit.md](jit.md)), which does the instructions that cannot allocate, change frames or raise on the same registers and hands every other instruction back to this loop.
+
 Each coroutine owns its call frames and live register values. When switching coroutines, the VM transfers the outgoing and incoming live stacks separately. Each transfer copies up to 256 values or moves the backing vector for a larger stack. Lua calls, returns and tail calls use the interpreter’s frame stack. Native-to-Lua calls (`Ctx::call` and metamethods invoked from natives) recurse to a maximum native call depth of 200, then raise "stack overflow". The Lua call depth is bounded too (Kahlua's limits; then "stack overflow"), so no Lua program can overflow the Rust stack on a thread with enough of one. The native stack footprint depends on the target, build profile and callback. `tests/stack.rs` measures the stack used at the depth limit and checks the margin on the worker thread. `kahlua::run_on_large_stack(f)` runs `f` on a thread with `kahlua::LARGE_STACK` (64 MiB) of stack, and hosts should create and drive their state inside it; the pool gives its workers the same.
 
 A frame holds its own function value, where Kahlua keeps it on the stack at `returnBase`, and a vararg frame keeps only the arguments past its parameters, where Kahlua keeps every argument and copies the parameters up. So this stack is shorter than Kahlua's, and the limit (`Coroutine.ensureStacksize`, 1000 registers upstream) counts the difference, one slot per frame plus a vararg frame's parameters, so that a program runs out of stack exactly where Kahlua does. A native builds a result of any size over its own arguments (`Ctx::set_top`, as `unpack` and `string.byte` do with `LuaCallFrame.setTop`) rather than above them, for the same reason.
@@ -127,6 +129,6 @@ Agreed with a downstream lab that runs kahlua-rs for Project Zomboid mods. None 
 - Workers: `pool::run(n, setup, script, args) -> Vec<WorkerResult { lines, error, wall_time, instructions }>` and `pool::run_streaming` (which also builds each worker's state and passes lines to a hook as they come), with N threads that share only `claim(name)`.
 - Profiles: `Lua::new()` (upstream Kahlua2) and `kahlua_pz::profile(game_dir)`, which builds the game's environment and names the install it was checked against; the CLI's `--profile kahlua2|pz` chooses between them.
 - The game's Kahlua as judge: `kahlua_pz::reference::command(...) -> std::process::Command` runs `tools/reference/ReferenceRunner.java` in the game's own JVM. The caller runs that command under its own machine guard.
-- Minimum Rust version: 1.85, checked with that toolchain.
+- Minimum Rust version: 1.96, Cranelift's.
 - The `kahlua` binary's exit codes: 0 passed, 1 a script error, 2 a limit hit (instructions, memory or interrupt), 3 a panic.
 - Parity and bake-off checks each report `PASSED`, `FAILED`, `NOT RUN` or `STOPPED`. A run the machine guard stopped is `STOPPED`, never a mismatch.
