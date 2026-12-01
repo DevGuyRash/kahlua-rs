@@ -50,7 +50,7 @@ impl Vm {
                 .collect::<Result<Box<[_]>, Error>>()?;
             let loaded = LoadedProto {
                 source: name.clone().unwrap_or_else(|| current.source.clone()),
-                code: super::decode::Program::load(current, self.heap.limit.is_some()),
+                code: super::decode::Program::load(current, &constants, self.heap.limit.is_some()),
                 constants,
                 numeric_plans: if self.heap.limit.is_none() {
                     super::numeric::compile(current)

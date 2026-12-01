@@ -67,7 +67,7 @@ pub(super) struct Context<'a> {
     dialect: Dialect,
     bool_metatable: bool,
     userdata: &'a mut Arena<crate::heap::Userdata>,
-    natives: &'a Arena<super::NativeClosure>,
+    natives: &'a mut Arena<super::NativeClosure>,
     protos: &'a Arena<super::LoadedProto>,
     interrupt: &'a std::sync::atomic::AtomicBool,
     direct: bool,
@@ -91,14 +91,14 @@ pub(super) fn batch(vm: &mut Vm, window: &mut Window) -> Result<Option<u32>, Err
     let proto = vm.heap.protos.get(window.proto.into());
     if let Program::Threaded(code) = &proto.code {
         if let Some(inst) = code.get(window.pc) {
-            if inst.slow {
+            if let Some(word) = inst.slow_word() {
                 vm.remaining = vm.remaining.saturating_sub(1);
                 window.pc += 1;
-                return Ok(Some(inst.word));
+                return Ok(Some(word));
             }
         }
     }
-    let coroutine = vm.heap.coroutines.get(vm.current.into());
+    let coroutine = &vm.running;
     let caller = coroutine.frames.last().unwrap();
     let fixed = caller.base + caller.registers;
     let direct = matches!(proto.code, Program::Threaded(_))
@@ -138,7 +138,7 @@ pub(super) fn batch(vm: &mut Vm, window: &mut Window) -> Result<Option<u32>, Err
         dialect: vm.dialect,
         bool_metatable: vm.metatables[crate::ValueType::Boolean as usize].is_some(),
         userdata: &mut vm.heap.userdata,
-        natives: &vm.heap.natives,
+        natives: &mut vm.heap.natives,
         protos: &vm.heap.protos,
         interrupt: &vm.interrupt,
         direct,
@@ -191,13 +191,7 @@ pub(super) fn batch(vm: &mut Vm, window: &mut Window) -> Result<Option<u32>, Err
             }
             End::OpenResult(_, top) => {
                 window.top = window.base + top;
-                vm.heap
-                    .coroutines
-                    .get_mut(window.co.into())
-                    .frames
-                    .last_mut()
-                    .unwrap()
-                    .top = window.top;
+                vm.running.frames.last_mut().unwrap().top = window.top;
                 return Ok(None);
             }
             // The callee returned one value. Deliver it through the caller's continuation.
@@ -275,6 +269,7 @@ impl Context<'_> {
         let args = &regs[dest + 1..dest + 1 + nargs];
         if function.is_native() {
             let (value, push) = match (self.natives.get(function.arena_handle()).code, *args.first()?) {
+                (super::NativeCode::ToString, v @ Value::Str(_)) => (v, 1),
                 (super::NativeCode::UnaryMath { eval, .. }, Value::Number(n)) => (Value::Number(eval(n)), 1),
                 (super::NativeCode::Select, Value::Number(i)) if ONE => {
                     let count = crate::stdlib::base::select_suffix(i, nargs);
@@ -312,6 +307,37 @@ impl Context<'_> {
                 }
             },
         )
+    }
+
+    fn ipairs_results(&mut self, regs: &mut Bank, inst: &Instruction) -> bool {
+        let dest = usize::from(inst.a);
+        let Value::Function(f) = regs[dest] else {
+            return false;
+        };
+        if !f.is_native() || !matches!(self.natives.get(f.arena_handle()).code, super::NativeCode::IPairs) {
+            return false;
+        }
+        let slots = usize::from(inst.b);
+        if slots < 2
+            || !matches!(regs[dest + 1], Value::Table(_))
+            || !self.can_reuse(dest)
+            || dest + slots + 3 > self.stack_room
+        {
+            return false;
+        }
+        let step = super::NativeClosure::ipairs_step();
+        if !self
+            .budget
+            .charge(Arena::<super::NativeClosure>::SLOT_BYTES + step.allocation_size())
+        {
+            return false;
+        }
+        regs[dest] = Value::Function(self.natives.insert_native(step));
+        regs[dest + 2] = Value::Number(0.0);
+        if dest + 3 < usize::from(inst.c) {
+            regs[dest + 3..usize::from(inst.c)].fill(Value::Nil);
+        }
+        true
     }
 
     /// The outer option declines a generic iterator. The inner option is its next pair.
@@ -352,7 +378,7 @@ fn perform<const OPCODE: u32>(
     tail: &[Instruction],
 ) -> Result<usize, End> {
     let constants = cx.constants;
-    let i = inst.word;
+    let i = inst.word_for::<OPCODE>();
     let ra = inst.a as usize;
     let mut next = 0usize;
     let slow = End::Slow(cx.end_pc - tail.len());
@@ -411,6 +437,9 @@ fn perform<const OPCODE: u32>(
             }
         }
         CALL_RESULT | TAIL_RESULT => {
+            if OPCODE == CALL_RESULT && c(i) == 4 && cx.ipairs_results(regs, inst) {
+                return Ok(0);
+            }
             let end = if b(i) == 0 { cx.live } else { ra + b(i) as usize };
             if end > BANK_SIZE || end <= ra {
                 return Err(slow);
@@ -459,17 +488,21 @@ fn perform<const OPCODE: u32>(
                 regs[inst.b as usize]
             };
             let Value::Table(table) = object else { return Err(slow) };
-            let key = match OPCODE {
-                OP_GETGLOBAL => constants[bx(i) as usize],
-                FIELD => constants[inst.c as usize],
-                OP_GETTABLE => regs[inst.c as usize],
-                _ => operand(c(i)),
-            };
             let table = cx.tables.get(table.into());
-            let value = match key {
-                Value::Str(s) => table.field(s, &mut cx.field_slots[s.index as usize % 1024]),
-                Value::Number(n) => table.number(n),
-                key => table.rawget(key),
+            let value = if let Some(key) = (OPCODE == FIELD).then(|| inst.literal_key()).flatten() {
+                table.field(key, &mut cx.field_slots[key.0 as usize % 1024])
+            } else {
+                let key = match OPCODE {
+                    OP_GETGLOBAL => constants[bx(i) as usize],
+                    FIELD => constants[inst.c as usize],
+                    OP_GETTABLE => regs[inst.c as usize],
+                    _ => operand(c(i)),
+                };
+                match key {
+                    Value::Str(s) => table.field(s.into(), &mut cx.field_slots[s.index as usize % 1024]),
+                    Value::Number(n) => table.number(n),
+                    key => table.rawget(key),
+                }
             };
             if value.is_nil() && table.metatable().is_some() {
                 return Err(slow);
@@ -568,8 +601,14 @@ fn perform<const OPCODE: u32>(
             (Value::Nil, other) | (other, Value::Nil) if OPCODE == OP_EQ => {
                 next += usize::from(other.is_nil() == (a(i) == 0));
             }
-            (Value::Str(x), Value::Str(y)) if OPCODE == OP_EQ => {
-                next += usize::from((x == y) == (a(i) == 0));
+            (Value::Str(x), Value::Str(y)) => {
+                let yes = if OPCODE == OP_EQ {
+                    x == y
+                } else {
+                    let cmp = cx.strings.get(x.into()).compare(cx.strings.get(y.into()));
+                    cmp.is_lt() || (OPCODE == OP_LE && cmp.is_eq())
+                };
+                next += usize::from(yes == (a(i) == 0));
             }
             _ => return Err(slow),
         },

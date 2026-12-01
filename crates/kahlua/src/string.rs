@@ -41,6 +41,14 @@ impl LuaStr {
         })
     }
 
+    pub(crate) fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        match (&self.units, &other.units) {
+            (Units::Latin1(left), Units::Latin1(right)) => left.cmp(right),
+            (Units::Utf16(left), Units::Utf16(right)) => left.cmp(right),
+            _ => self.units().cmp(other.units()),
+        }
+    }
+
     /// Whether this string is exactly these units.
     ///
     /// The interner compares every string it probes, so the representation is chosen once here

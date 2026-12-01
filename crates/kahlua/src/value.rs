@@ -31,6 +31,17 @@ macro_rules! references {
 
 references!(StrRef, TableRef, FnRef, CoRef, UdRef, ProtoRef, UpRef);
 
+/// The index of an interned field name. The calling register or prototype
+/// roots the lookup key; the table roots each stored key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FieldKey(pub(crate) u32);
+
+impl From<StrRef> for FieldKey {
+    fn from(key: StrRef) -> Self {
+        Self(key.index)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Value {
     #[default]

@@ -210,13 +210,19 @@ fn pairs(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     Ok(Ret::Values(1))
 }
 
+/// Install the raw integer iterator used by profiles with a native table.ipairs.
+pub fn register_raw_ipairs(lua: &mut Lua, table: TableRef) -> Result<(), Error> {
+    lua.register_code(table, "ipairs", "table.ipairs", crate::vm::NativeCode::IPairs)?;
+    Ok(())
+}
+
 /// A raw integer iterator for profiles that provide native Lua 5.1 ipairs.
 pub fn raw_ipairs(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let table = ctx.arg(1);
     if !matches!(table, Value::Table(_)) {
         return Err(Error::runtime("Expected a table"));
     }
-    let step = ctx.new_code("ipairs_iterator", crate::vm::NativeCode::IPairsStep, &[])?;
+    let step = ctx.vm.heap.new_native(crate::vm::NativeClosure::ipairs_step())?;
     ctx.push(Value::Function(step))?;
     ctx.push(table)?;
     ctx.push(Value::Number(0.0))?;

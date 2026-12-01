@@ -34,6 +34,8 @@ pub enum Ret {
 pub(crate) enum NativeCode {
     Host(NativeFn),
     Select,
+    ToString,
+    IPairs,
     IPairsStep,
     PairsStep,
     UnaryMath { name: &'static str, eval: fn(f64) -> f64 },
@@ -43,13 +45,33 @@ pub(crate) enum NativeCode {
 
 pub(crate) struct NativeClosure {
     pub code: NativeCode,
-    pub name: Box<str>,
+    name: Option<Box<str>>,
     pub upvalues: Box<[Value]>,
 }
 
 impl NativeClosure {
+    pub(crate) fn ipairs_step() -> Self {
+        Self {
+            code: NativeCode::IPairsStep,
+            name: None,
+            upvalues: Box::default(),
+        }
+    }
+
+    pub(crate) fn named(name: &str, code: NativeCode, upvalues: &[Value]) -> Self {
+        Self {
+            code,
+            name: Some(name.into()),
+            upvalues: upvalues.into(),
+        }
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or("ipairs_iterator")
+    }
+
     pub fn allocation_size(&self) -> usize {
-        self.name.len() + size_of_val(self.upvalues.as_ref())
+        self.name().len() + size_of_val(self.upvalues.as_ref())
     }
 }
 
@@ -222,6 +244,8 @@ pub(crate) struct Vm {
     pub names: Box<[crate::StrRef]>,
     pub main: CoRef,
     pub current: CoRef,
+    /// The running coroutine lives here until a switch parks it in its arena slot.
+    pub(crate) running: Coroutine,
     /// The active register bank. The collector traces the live prefix of each stack.
     pub(crate) stack: Registers,
     pub pins: std::collections::HashMap<u64, Value>,
@@ -249,16 +273,20 @@ pub(crate) struct Vm {
 }
 
 impl Vm {
-    fn co(&self, co: CoRef) -> &Coroutine {
-        self.heap.coroutines.get(co.into())
+    pub(crate) fn co(&self, co: CoRef) -> &Coroutine {
+        if co == self.current {
+            &self.running
+        } else {
+            self.heap.coroutines.get(co.into())
+        }
     }
 
     fn active(&self) -> &Coroutine {
-        self.co(self.current)
+        &self.running
     }
 
     fn active_mut(&mut self) -> &mut Coroutine {
-        self.heap.coroutines.get_mut(self.current.into())
+        &mut self.running
     }
 
     /// Park the live prefix and restore the incoming coroutine into the same register bank.
@@ -266,10 +294,10 @@ impl Vm {
         if co == self.current {
             return;
         }
-        let running = &mut self.heap.coroutines.get_mut(self.current.into()).stack;
-        self.stack.transfer_to(running);
-        let incoming = &mut self.heap.coroutines.get_mut(co.into()).stack;
-        incoming.transfer_to(&mut self.stack);
+        self.stack.transfer_to(&mut self.running.stack);
+        std::mem::swap(&mut self.running, self.heap.coroutines.get_mut(self.current.into()));
+        std::mem::swap(&mut self.running, self.heap.coroutines.get_mut(co.into()));
+        self.running.stack.transfer_to(&mut self.stack);
         self.current = co;
     }
 
@@ -306,10 +334,9 @@ impl Vm {
     fn stack_resize(&mut self, len: usize) -> Result<(), Error> {
         // What `Coroutine.getTop()` would read beyond this stack's length is the running frame's
         // `slack`, or nothing between frames, where Kahlua's stack is empty too. The limit and the
-        // current length both come from the active coroutine, so read them
-        // together: resolving it in the arena is the dear part of a resize this small.
+        // current length are both available on the running VM.
         let (slack, old_len) = {
-            let co = self.heap.coroutines.get(self.current.into());
+            let co = &self.running;
             (co.frames.last().map_or(0, |frame| frame.slack), self.stack.len())
         };
         if len + slack > self.max_stack {
@@ -329,7 +356,7 @@ impl Vm {
     }
 
     fn pop_frame(&mut self) -> Frame {
-        let co = self.heap.coroutines.get_mut(self.current.into());
+        let co = &mut self.running;
         let frame = co.frames.pop().expect("executing coroutine has a frame");
         self.heap.bytes -= size_of::<Frame>();
         self.close_upvalues(frame.base);
@@ -386,7 +413,7 @@ impl Vm {
     fn append_trace(&self, trace: &mut String, frame: Frame) {
         use std::fmt::Write;
         if frame.function.is_native() {
-            let _ = writeln!(trace, "at {}", self.heap.native(frame.function).name);
+            let _ = writeln!(trace, "at {}", self.heap.native(frame.function).name());
         } else {
             let proto = self.heap.protos.get(self.heap.closure(frame.function).proto.into());
             if let Some(line) = frame.pc.checked_sub(1).and_then(|pc| proto.lines.get(pc)) {

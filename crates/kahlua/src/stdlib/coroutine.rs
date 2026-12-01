@@ -48,7 +48,7 @@ fn status(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let status = if co == ctx.vm.current {
         "running"
     } else {
-        ctx.vm.heap.coroutines.get(co.into()).status()
+        ctx.vm.co(co).status()
     };
     ctx.push_str(status)?;
     Ok(Ret::Values(1))

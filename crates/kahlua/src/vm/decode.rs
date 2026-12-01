@@ -1,23 +1,32 @@
-//! The execution form of a validated word. Keep the original word for the slow path and
-//! payloads, but select common operand modes once, before the prototype runs.
+//! Select operand modes once when loading a validated prototype. Slow paths
+//! recover the original instruction, and embedded data words stay verbatim.
 use kahlua_compiler::opcode::*;
 
 use super::threaded::{
     ADD_RR, CALL_ONE, CALL_RESULT, DIV_RR, FIELD, Handler, MUL_RR, SLOW, SUB_RR, TABLE_NEXT, TAIL_RESULT, pair, step,
 };
 
+#[repr(u8)]
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Form {
+    Original,
+    Slow,
+    StringField,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Instruction {
     pub(super) run: Handler,
-    pub(super) slow: bool,
+    form: Form,
     pub(super) a: u8,
     pub(super) b: u8,
     pub(super) c: u8,
-    pub(super) word: u32,
+    /// Original bytecode, or the interned key for a resolved string field.
+    payload: u32,
 }
 
 impl Instruction {
-    fn compile(proto: &kahlua_compiler::Proto) -> Box<[Self]> {
+    fn compile(proto: &kahlua_compiler::Proto, constants: &[crate::Value]) -> Box<[Self]> {
         let words = &proto.code;
         let mut out: Box<[_]> = words.iter().copied().map(Self::new).collect();
         for (pc, words) in words.windows(2).enumerate() {
@@ -25,18 +34,18 @@ impl Instruction {
                 out[pc].run = run;
             }
         }
-        Self::call_tops(proto, &mut out);
+        Self::prepare_operands(proto, constants, &mut out);
         out
     }
 
-    /// Upper bound on non-nil registers just before a call. A fixed-result
-    /// call clears the rest of its frame. Re-entered blocks and closes start
-    /// with a full frame, as a callback can have written through an open slot.
-    fn call_tops(proto: &kahlua_compiler::Proto, code: &mut [Self]) {
+    /// Resolve string keys and bound the non-nil registers just before calls.
+    /// Re-entered blocks and closes start with a full frame because a callback
+    /// can write through an open slot.
+    fn prepare_operands(proto: &kahlua_compiler::Proto, constants: &[crate::Value], code: &mut [Self]) {
         let mut incoming = vec![false; code.len()];
         let mut pc = 0;
         while pc < code.len() {
-            let word = code[pc].word;
+            let word = code[pc].payload;
             pc += 1;
             match op(word) {
                 OP_JMP | OP_FORLOOP | OP_FORPREP => incoming[pc.wrapping_add_signed(sbx(word) as isize)] = true,
@@ -48,8 +57,8 @@ impl Instruction {
             }
         }
         let full = proto.max_stack_size;
-        // The original word retains all operands. A direct call can use C for
-        // its clearing bound, and a generic iterator can use B.
+        // Calls and generic iterators keep their original word, leaving C
+        // or B available for the register clearing bound.
         let mut high = proto.num_params;
         let mut pc = 0;
         while pc < code.len() {
@@ -57,7 +66,7 @@ impl Instruction {
                 high = full;
             }
             let inst = &mut code[pc];
-            let word = inst.word;
+            let word = inst.payload;
             pc += 1;
             match op(word) {
                 OP_CALL => {
@@ -80,10 +89,50 @@ impl Instruction {
                     high = full;
                 }
                 OP_FORLOOP | OP_FORPREP | OP_VARARG => high = full,
+                OP_GETTABLE if is_k(c(word)) => {
+                    if let crate::Value::Str(key) = constants[inst.c as usize] {
+                        inst.form = Form::StringField;
+                        inst.payload = key.index;
+                    }
+                    high = high.max(inst.a + 1);
+                }
                 OP_SELF => high = high.max(inst.a + 2),
                 OP_LOADNIL => {}
                 _ => high = high.max(inst.a + 1),
             }
+        }
+    }
+
+    pub(super) fn slow_word(&self) -> Option<u32> {
+        (self.form == Form::Slow).then_some(self.payload)
+    }
+
+    pub(super) fn literal_key(&self) -> Option<crate::value::FieldKey> {
+        (self.form == Form::StringField).then_some(crate::value::FieldKey(self.payload))
+    }
+
+    /// Only the field handler needs to reconstruct its instruction. The
+    /// opcode parameter is the same one that selected the threaded handler.
+    #[inline(always)]
+    pub(super) fn word_for<const OP: u32>(&self) -> u32 {
+        if OP == FIELD {
+            self.original_word()
+        } else {
+            debug_assert!(self.form != Form::StringField);
+            self.payload
+        }
+    }
+
+    fn original_word(&self) -> u32 {
+        if self.form == Form::StringField {
+            abc(
+                OP_GETTABLE,
+                u32::from(self.a),
+                u32::from(self.b),
+                BITRK | u32::from(self.c),
+            )
+        } else {
+            self.payload
         }
     }
 
@@ -135,11 +184,11 @@ impl Instruction {
         );
         Self {
             run,
-            slow: kind == SLOW,
+            form: if kind == SLOW { Form::Slow } else { Form::Original },
             a: a(word) as u8,
             b: b(word) as u8,
             c: c(word) as u8,
-            word,
+            payload: word,
         }
     }
 }
@@ -194,11 +243,11 @@ pub(super) enum Program {
 }
 
 impl Program {
-    pub(super) fn load(proto: &kahlua_compiler::Proto, limited: bool) -> Self {
+    pub(super) fn load(proto: &kahlua_compiler::Proto, constants: &[crate::Value], limited: bool) -> Self {
         if limited {
             Self::Packed(proto.code.clone().into_boxed_slice())
         } else {
-            Self::Threaded(Instruction::compile(proto))
+            Self::Threaded(Instruction::compile(proto, constants))
         }
     }
 
@@ -219,7 +268,7 @@ impl Program {
     pub(super) fn word(&self, i: usize) -> Option<u32> {
         match self {
             Self::Packed(w) => w.get(i).copied(),
-            Self::Threaded(w) => w.get(i).map(|x| x.word),
+            Self::Threaded(w) => w.get(i).map(Instruction::original_word),
         }
     }
 }

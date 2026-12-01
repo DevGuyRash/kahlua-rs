@@ -144,6 +144,14 @@ impl<T> Arena<T> {
 
 const NATIVE_BIT: u32 = 1 << 31;
 
+impl Arena<NativeClosure> {
+    pub(crate) fn insert_native(&mut self, closure: NativeClosure) -> FnRef {
+        let mut handle = self.insert(closure);
+        handle.index |= NATIVE_BIT;
+        handle.into()
+    }
+}
+
 impl FnRef {
     pub(crate) fn is_native(self) -> bool {
         self.index & NATIVE_BIT != 0
@@ -339,7 +347,7 @@ impl Heap {
             // `KahluaTableImpl` prints "table 0x" and its identity hash in decimal.
             Value::Table(t) if self.table(t).is_array() => format!("se.krka.kahlua.vm.KahluaArray@{:x}", t.index),
             Value::Table(t) => format!("table 0x{}", t.index),
-            Value::Function(f) if f.is_native() => self.native(f).name.to_string(),
+            Value::Function(f) if f.is_native() => self.native(f).name().to_owned(),
             Value::Function(f) => {
                 let proto = self.protos.get(self.closure(f).proto.into());
                 if let Some(line) = proto.lines.first() {
@@ -450,9 +458,7 @@ impl Heap {
 
     pub(crate) fn new_native(&mut self, native: NativeClosure) -> Result<FnRef, Error> {
         self.charge(size_of::<Slot<NativeClosure>>() + native.allocation_size())?;
-        let mut handle = self.natives.insert(native);
-        handle.index |= NATIVE_BIT;
-        Ok(handle.into())
+        Ok(self.natives.insert_native(native))
     }
 
     pub(crate) fn closure(&self, reference: FnRef) -> &LuaClosure {

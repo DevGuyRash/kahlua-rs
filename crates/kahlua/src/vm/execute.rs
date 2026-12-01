@@ -158,13 +158,10 @@ impl Vm {
             ReturnTo::GenericFor { base, .. } => Some(base as usize + 3),
             _ => None,
         };
-        // Everything this call reads of the coroutine it is pushing onto, in one arena access, and
-        // as the numbers it wants rather than whole frames: a frame is wide, and copying one here
-        // costs more than the handful of fields that are read from it. `previous` is the caller's
-        // own area, which a tail call hands to its callee; `taking_over` is where that caller was
-        // returning to, which only a Lua callee inherits.
+        // A tail call hands its register area to the callee. A Lua callee also
+        // inherits the caller's return continuation.
         let (caller_slack, caller_base, previous, taking_over, highest_open, old_len, frames) = {
-            let co = self.heap.coroutines.get(self.current.into());
+            let co = &self.running;
             let caller = co.frames.last();
             let of_caller = || caller.expect("a tail call has a frame");
             (
@@ -231,7 +228,7 @@ impl Vm {
         if let Some(return_to) = taking_over {
             to = return_to;
         }
-        let co = self.heap.coroutines.get_mut(self.current.into());
+        let co = &mut self.running;
         if end > old_len {
             self.stack.resize(end, Value::Nil);
         }
@@ -312,7 +309,7 @@ impl Vm {
         let proto = self.heap.protos.get(closure.proto.into());
         let (vararg, registers, params, proto_ref, env) =
             (proto.vararg, proto.registers, proto.params, closure.proto, closure.env);
-        let co = self.heap.coroutines.get(window.co.into());
+        let co = &self.running;
         let start = window.base + usize::from(dest);
         if vararg || co.open.last().is_some_and(|&(at, _)| at >= start) {
             return Ok(false);
@@ -334,7 +331,7 @@ impl Vm {
         self.stack.truncate(start + kept);
         self.stack.resize(end, Value::Nil);
         self.heap.bytes -= old_len.saturating_sub(end) * size_of::<Value>();
-        let co = self.heap.coroutines.get_mut(window.co.into());
+        let co = &mut self.running;
         let caller = co.frames.last_mut().unwrap();
         caller.pc = window.pc;
         let frame = Frame {
@@ -455,6 +452,8 @@ impl Vm {
         match code {
             NativeCode::Host(_)
             | NativeCode::Select
+            | NativeCode::ToString
+            | NativeCode::IPairs
             | NativeCode::IPairsStep
             | NativeCode::PairsStep
             | NativeCode::UnaryMath { .. } => {
@@ -466,6 +465,8 @@ impl Vm {
                 };
                 let result = match code {
                     NativeCode::Host(function) => function(&mut ctx),
+                    NativeCode::ToString => crate::stdlib::base::tostring(&mut ctx),
+                    NativeCode::IPairs => crate::stdlib::table::raw_ipairs(&mut ctx),
                     NativeCode::Select => crate::stdlib::base::select(&mut ctx),
                     NativeCode::PairsStep => crate::stdlib::table::iterate(&mut ctx),
                     NativeCode::IPairsStep => crate::stdlib::table::ipairs_step(&mut ctx),
@@ -668,12 +669,8 @@ impl Vm {
     }
 
     fn store_results(&mut self, dest: usize, wanted: Option<usize>, start: usize, count: usize) -> Result<(), Error> {
-        // Every Lua call returns through here, so it reads the coroutine twice and no more: once for
-        // the frame it is returning into and its stack's length, once to write the results. Growing
-        // and dropping the stack are written out here rather than left to `stack_resize`, which
-        // would be another two readings for a frame whose numbers are already in hand.
         let (base, registers, slack, old_len) = {
-            let co = self.heap.coroutines.get(self.current.into());
+            let co = &self.running;
             let frame = co.frames.last().expect("a call returns into a frame");
             (frame.base, frame.registers, frame.slack, self.stack.len())
         };
@@ -687,23 +684,8 @@ impl Vm {
         self.heap
             .charge_stack(len.saturating_sub(old_len) * size_of::<Value>())?;
         self.heap.bytes -= old_len.saturating_sub(len) * size_of::<Value>();
-        let copied = count.min(n);
-        let co = self.heap.coroutines.get_mut(self.current.into());
-        // The results may lie above where they are going, so make room before moving them.
-        if len > old_len {
-            self.stack.resize(len, Value::Nil);
-        }
-        match copied {
-            0 => {}
-            1 => self.stack[dest] = self.stack[start],
-            _ => self.stack.copy_within(start..start + copied, dest),
-        }
-        // Resizing already nilled everything past the old length.
-        let stale = len.min(old_len);
-        if stale > dest + copied {
-            self.stack[dest + copied..stale].fill(Value::Nil);
-        }
-        self.stack.truncate(len);
+        self.stack.store_results(dest, start, count.min(n), len);
+        let co = &mut self.running;
         co.frames.last_mut().unwrap().top = if wanted.is_some() { fixed } else { end };
         Ok(())
     }
@@ -807,6 +789,42 @@ impl Vm {
             .last_mut()
             .expect("executing coroutine has a frame")
             .pc = window.pc;
+    }
+
+    /// Deliver a fixed Lua return directly into the calling Lua frame.
+    fn return_to_lua(&mut self, window: &mut Window, start: usize, count: usize) -> bool {
+        let co = &mut self.running;
+        let Some([caller, callee]) = co.frames.last_chunk::<2>() else {
+            return false;
+        };
+        let ReturnTo::Registers {
+            dest,
+            count: Some(wanted),
+        } = callee.return_to
+        else {
+            return false;
+        };
+        if self.heap.limit.is_some() || co.open.last().is_some_and(|&(i, _)| i >= callee.base) {
+            return false;
+        }
+        let dest = caller.base + usize::from(dest);
+        let wanted = usize::from(wanted);
+        let fixed = caller.base + caller.registers;
+        let len = fixed.max(dest + wanted);
+        if len + caller.slack > self.max_stack {
+            return false;
+        }
+        let old = self.stack.len();
+        let bytes = self.heap.bytes - size_of::<Frame>();
+        let Some(bytes) = bytes.checked_add(len.saturating_sub(old) * size_of::<Value>()) else {
+            return false;
+        };
+        self.heap.bytes = bytes - old.saturating_sub(len) * size_of::<Value>();
+        co.frames.pop();
+        co.frames.last_mut().unwrap().top = fixed;
+        self.stack.store_results(dest, start, count.min(wanted), len);
+        *window = self.load_window();
+        true
     }
 
     /// Run Lua frames until the outer loop must handle a continuation, native call or error.
@@ -1012,6 +1030,9 @@ impl Vm {
                     } else {
                         b(i) as usize - 1
                     };
+                    if b(i) != 0 && self.return_to_lua(window, ra, count) {
+                        continue;
+                    }
                     self.store_pc(window);
                     let to = self.active().frames.last().unwrap().return_to;
                     self.finish(ra, count)?;
@@ -1091,7 +1112,7 @@ impl Vm {
                     }
                     let start = window.start;
                     let copied = count.min(available);
-                    let co = self.heap.coroutines.get_mut(self.current.into());
+                    let co = &mut self.running;
                     self.stack.copy_within(start..start + copied, ra);
                     self.stack[ra + copied..end].fill(Value::Nil);
                     if variable {

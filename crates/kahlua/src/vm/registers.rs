@@ -55,6 +55,25 @@ impl Registers {
         self.len = end;
     }
 
+    pub(super) fn store_results(&mut self, dest: usize, start: usize, copied: usize, len: usize) {
+        let old_len = self.len;
+        // The results may lie above where they are going, so make room before moving them.
+        if len > old_len {
+            self.resize(len, Value::Nil);
+        }
+        match copied {
+            0 => {}
+            1 => self[dest] = self[start],
+            _ => self.copy_within(start..start + copied, dest),
+        }
+        // Resizing already nilled everything past the old length.
+        let stale = len.min(old_len);
+        if stale > dest + copied {
+            self[dest + copied..stale].fill(Value::Nil);
+        }
+        self.truncate(len);
+    }
+
     pub(super) fn truncate(&mut self, end: usize) {
         self.len = self.len.min(end);
     }

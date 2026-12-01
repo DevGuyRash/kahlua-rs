@@ -82,7 +82,7 @@ impl Binding {
                 match proto.constants[i] {
                     Value::Str(key) => {
                         let mut at = hint.get();
-                        let value = table.field(key, &mut at);
+                        let value = table.field(key.into(), &mut at);
                         hint.set(at);
                         value
                     }

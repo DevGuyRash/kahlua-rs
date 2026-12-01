@@ -70,6 +70,7 @@ impl Lua {
                 registry,
                 main,
                 current: main,
+                running: Coroutine::new(globals, None),
                 stack: Default::default(),
                 oom,
                 empty,
@@ -234,11 +235,9 @@ impl Lua {
     /// A native function with upvalues, for state such as an iterator's cursor. The collector traces
     /// the upvalues, so they need no pin.
     pub fn create_closure(&mut self, name: &str, function: NativeFn, upvalues: &[Value]) -> Result<FnRef, Error> {
-        self.vm.heap.new_native(NativeClosure {
-            code: NativeCode::Host(function),
-            name: name.into(),
-            upvalues: upvalues.into(),
-        })
+        self.vm
+            .heap
+            .new_native(NativeClosure::named(name, NativeCode::Host(function), upvalues))
     }
 
     /// A metatable for host objects of one class, keyed by `name` in the environment's
@@ -290,11 +289,7 @@ impl Lua {
         name: &str,
         code: NativeCode,
     ) -> Result<FnRef, Error> {
-        let native = self.vm.heap.new_native(NativeClosure {
-            code,
-            name: name.into(),
-            upvalues: Box::new([]),
-        })?;
+        let native = self.vm.heap.new_native(NativeClosure::named(name, code, &[]))?;
         let key = Value::Str(self.heap_mut().intern(key)?);
         self.heap_mut().rawset(table, key, Value::Function(native))?;
         Ok(native)

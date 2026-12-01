@@ -16,7 +16,7 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
     };
     // table.ipairs: `globals.pz.txt` has it, and the install's own stdlib.lua is `ipairs = table.ipairs`
     // where upstream's defines ipairs in Lua.
-    lua.register_in(table, "ipairs", "table.ipairs", kahlua::stdlib::table::raw_ipairs)?;
+    kahlua::stdlib::table::register_raw_ipairs(lua, table)?;
 
     let Value::Table(string) = lua.get_global("string") else {
         return Err(Error::runtime("the string library is missing"));

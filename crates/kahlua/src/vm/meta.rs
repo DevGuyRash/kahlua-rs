@@ -246,7 +246,7 @@ impl Vm {
             (Value::Str(x), Value::Str(y)) => Some(if opcode == OP_EQ {
                 x == y
             } else {
-                let ordering = self.heap.string(x).units().cmp(self.heap.string(y).units());
+                let ordering = self.heap.string(x).compare(self.heap.string(y));
                 ordering.is_lt() || (opcode == OP_LE && ordering.is_eq())
             }),
             _ if opcode == OP_EQ && lhs == rhs => Some(true),

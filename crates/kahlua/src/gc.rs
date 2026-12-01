@@ -98,7 +98,11 @@ impl Vm {
                     gray.extend(closure.upvalues.iter().copied().map(Edge::Upvalue));
                 }
                 Edge::Value(Value::Thread(reference)) if heap.coroutines.mark(reference.into()) => {
-                    let co = heap.coroutines.get(reference.into());
+                    let co = if reference == self.current {
+                        &self.running
+                    } else {
+                        heap.coroutines.get(reference.into())
+                    };
                     gray.push(Edge::Value(Value::Table(co.env)));
                     gray.extend(co.parent.map(|parent| Edge::Value(Value::Thread(parent))));
                     gray.extend(co.entry.map(|entry| Edge::Value(Value::Function(entry))));
@@ -212,5 +216,36 @@ mod tests {
         lua.heap_mut().rawset(registry, Value::Str(alive), Value::Nil).unwrap();
         lua.gc_collect();
         assert_eq!(lua.heap().table(table).len(), 0);
+    }
+
+    #[test]
+    fn running_parent_edge_keeps_an_unpinned_parked_coroutine_alive() {
+        use crate::vm::Coroutine;
+        let mut lua = Lua::new_bare();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let parent_env = lua.create_table().unwrap();
+        let marker = lua.heap_mut().new_userdata(OnDrop(drops.clone())).unwrap();
+        lua.heap_mut()
+            .rawset(parent_env, Value::Bool(true), Value::Userdata(marker))
+            .unwrap();
+
+        let main = lua.vm.main;
+        let globals = lua.globals();
+        let parent = lua
+            .heap_mut()
+            .new_coroutine(Coroutine::new(parent_env, None), 0)
+            .unwrap();
+        let child = lua.heap_mut().new_coroutine(Coroutine::new(globals, None), 0).unwrap();
+        lua.vm.switch_to(parent);
+        lua.vm.running.parent = Some(main);
+        lua.vm.switch_to(child);
+        lua.vm.running.parent = Some(parent);
+
+        lua.gc_collect();
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        lua.vm.running.parent = None;
+        lua.gc_collect();
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        lua.vm.switch_to(main);
     }
 }

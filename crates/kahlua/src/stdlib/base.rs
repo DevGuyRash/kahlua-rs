@@ -9,7 +9,7 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
         ("print", NativeCode::Host(print)),
         ("select", NativeCode::Select),
         ("type", NativeCode::Host(type_of)),
-        ("tostring", NativeCode::Host(tostring)),
+        ("tostring", NativeCode::ToString),
         ("tonumber", NativeCode::Host(tonumber)),
         ("getmetatable", NativeCode::Host(getmetatable)),
         ("setmetatable", NativeCode::Host(setmetatable)),
@@ -92,7 +92,7 @@ fn type_of(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     Ok(Ret::Values(1))
 }
 
-fn tostring(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+pub(crate) fn tostring(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     require_count(ctx, 1)?;
     let value = ctx.tostring_value(ctx.arg(1))?;
     result(ctx, value)

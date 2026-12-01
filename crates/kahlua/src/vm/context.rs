@@ -36,11 +36,9 @@ impl Ctx<'_> {
     }
 
     pub fn push(&mut self, value: Value) -> Result<(), Error> {
-        // Every native result goes on the stack through here, so the limit, the charge and the
-        // write take one reading of the coroutine and a push, where `stack_resize` would take
-        // three readings and grow the stack a slot at a time.
+        // Kahlua also counts the function slots below this physical register stack.
         let (slack, len) = {
-            let co = self.vm.heap.coroutines.get(self.vm.current.into());
+            let co = &self.vm.running;
             (co.frames.last().map_or(0, |frame| frame.slack), self.vm.stack.len())
         };
         if len + 1 + slack > self.vm.max_stack {
@@ -160,11 +158,7 @@ impl Ctx<'_> {
     }
 
     pub(crate) fn new_code(&mut self, name: &str, code: NativeCode, upvalues: &[Value]) -> Result<FnRef, Error> {
-        self.vm.heap.new_native(NativeClosure {
-            code,
-            name: name.into(),
-            upvalues: upvalues.into(),
-        })
+        self.vm.heap.new_native(NativeClosure::named(name, code, upvalues))
     }
 
     pub fn call(&mut self, function: Value, args: &[Value]) -> Result<Vec<Value>, Error> {

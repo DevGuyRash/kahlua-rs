@@ -582,3 +582,167 @@ fn numeric_tail_and_open_calls_preserve_results_and_instruction_counts() {
         ]
     );
 }
+
+#[test]
+fn string_order_uses_java_code_units_in_each_storage_representation() {
+    let mut lua = source_lua();
+    let compare = lua
+        .load("local x,y=...; return tostring(x)==x, x<y, y<=x", "string order")
+        .unwrap();
+    let pin = lua.pin(compare);
+    for (x, y) in [
+        (&[0x80][..], &[0xff][..]),
+        (&[0xff], &[0x100]),
+        (&[0xd800, 0xdc00], &[0xe000]),
+        (&[0x100], &[0xff]),
+    ] {
+        let left = Value::Str(lua.heap_mut().intern_units(x).unwrap());
+        let right = Value::Str(lua.heap_mut().intern_units(y).unwrap());
+        assert_eq!(
+            lua.call(compare, &[left, right]).unwrap(),
+            [Value::Bool(true), Value::Bool(x < y), Value::Bool(y <= x)],
+        );
+    }
+    lua.unpin(pin);
+}
+
+#[test]
+fn collection_traces_the_running_environment_across_nested_resumes() {
+    let result = run(r#"
+        local function install(n)
+            setfenv(0, {token = {n}})
+        end
+        local function child()
+            install(29)
+            collectgarbage("collect")
+            coroutine.yield(getfenv(0).token[1])
+            collectgarbage("collect")
+            return getfenv(0).token[1]
+        end
+        local function parent()
+            install(13)
+            local co = coroutine.create(child)
+            local ok, first = coroutine.resume(co)
+            collectgarbage("collect")
+            local again, last = coroutine.resume(co)
+            return ok, first, getfenv(0).token[1], again, last
+        end
+        return coroutine.resume(coroutine.create(parent))
+    "#);
+    use Value::{Bool, Number};
+    assert_eq!(
+        result,
+        [
+            Bool(true),
+            Bool(true),
+            Number(29.0),
+            Number(13.0),
+            Bool(true),
+            Number(29.0)
+        ]
+    );
+}
+
+#[test]
+fn fixed_native_results_match_the_interpreter_at_stack_limits() {
+    const SCRIPT: &str = r#"
+        local function leaf(t)
+            local f, state, start = table.ipairs(t, {}, {}, {})
+            collectgarbage("collect")
+            local live = collectgarbage("count")
+            local label = tostring("tag")
+            local total = 0
+            for i, v in table.ipairs(state) do total = total + i * v end
+            local key, first = f(state, start)
+            return total, key, first, label == "tag", live
+        end
+        local function dive(n, t)
+            if n == 0 then return leaf(t) end
+            local total, key, first, tag, live = dive(n-1, t)
+            return total+1, key, first, tag, live
+        end
+        return dive(3, {2,3})
+    "#;
+    let execute = |stack, force_interpreter| {
+        let mut lua = source_lua();
+        let Value::Table(table) = lua.get_global("table") else {
+            unreachable!()
+        };
+        kahlua::stdlib::table::register_raw_ipairs(&mut lua, table).unwrap();
+        let chunk = lua.load(SCRIPT, "stack results").unwrap();
+        let _pin = lua.pin(chunk);
+        lua.gc_collect();
+        lua.set_call_limits(100, stack);
+        if force_interpreter {
+            lua.set_instruction_limit(u64::MAX);
+        }
+        let start = lua.instructions();
+        let result = lua.call(chunk, &[]).map_err(|e| (e.kind, e.message));
+        lua.gc_collect();
+        (result, lua.instructions() - start, lua.memory_used())
+    };
+    let mut passed = 0;
+    let mut overflowed = 0;
+    for stack in 12..=44 {
+        let actual = execute(stack, false);
+        assert_eq!(actual, execute(stack, true), "stack limit {stack}");
+        match actual.0 {
+            Ok(values) => {
+                assert_eq!(
+                    values[..4],
+                    [
+                        Value::Number(11.0),
+                        Value::Number(1.0),
+                        Value::Number(2.0),
+                        Value::Bool(true)
+                    ]
+                );
+                passed += 1;
+            }
+            Err((kind, _)) => {
+                assert_eq!(kind, kahlua::ErrorKind::StackOverflow);
+                overflowed += 1;
+            }
+        }
+    }
+    assert!(passed > 0 && overflowed > 0);
+}
+
+#[test]
+fn fixed_lua_returns_match_general_delivery_and_release_the_same_storage() {
+    let exercise = |force_general| {
+        let mut lua = source_lua();
+        let chunk = lua
+            .load(
+                r#"
+            local function three(x) return x, x+1, x+2 end
+            local function zero() end
+            local function hold(x) return function() return x end, x end
+            local a,b,c,d = three(10)
+            local first = three(90)
+            local y,z = zero()
+            three(100)
+            local f, saved = hold(32)
+            collectgarbage("collect")
+            return a,b,c,d,first,y,z,saved,f()
+        "#,
+                "fixed returns",
+            )
+            .unwrap();
+        let _pin = lua.pin(chunk);
+        if force_general {
+            lua.set_memory_limit(usize::MAX);
+        }
+        let start = lua.instructions();
+        let result = lua.call(chunk, &[]).unwrap();
+        lua.gc_collect();
+        (result, lua.instructions() - start, lua.memory_used())
+    };
+    let actual = exercise(false);
+    assert_eq!(actual, exercise(true));
+    use Value::{Nil, Number as N};
+    assert_eq!(
+        actual.0,
+        [N(10.0), N(11.0), N(12.0), Nil, N(90.0), Nil, Nil, N(32.0), N(32.0)]
+    );
+}

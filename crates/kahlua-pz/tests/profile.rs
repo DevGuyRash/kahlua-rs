@@ -96,3 +96,26 @@ fn table_sort_is_the_installs_own_quicksort() {
     );
     assert_eq!(lines, ["1,3,5,9", "9,5,3,1"]);
 }
+
+#[test]
+fn ipairs_returns_a_fresh_callable_and_preserves_the_table_argument() {
+    let Some(mut lua) = profile() else { return };
+    lua.gc_stress(std::env::var_os("KAHLUA_GC_STRESS").is_some());
+    let lines = printed(
+        &mut lua,
+        r#"
+        local factory, t = ipairs, {"first", "second"}
+        local function make(factory, t)
+            local f, state, start = factory(t, "unused argument")
+            return f, state, start
+        end
+        local f, state, start = make(factory, t)
+        local g, state2, start2 = make(factory, t)
+        collectgarbage("collect")
+        print(f == g, state == t, state2 == t, start, start2)
+        print(f(state, start))
+        print(g(state2, 1))
+    "#,
+    );
+    assert_eq!(lines, ["false\ttrue\ttrue\t0\t0", "1\tfirst", "2\tsecond"]);
+}

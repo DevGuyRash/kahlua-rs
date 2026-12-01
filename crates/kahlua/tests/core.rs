@@ -1685,3 +1685,36 @@ fn numeric_table_keys_that_share_a_position_hint_still_compare_exactly() {
         );
     }
 }
+
+#[test]
+fn literal_field_fallback_and_setlist_payload_retain_their_original_operands() {
+    fn requested_key(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+        ctx.push(ctx.arg(2))?;
+        Ok(Ret::Values(1))
+    }
+    let mut lua = new_lua();
+    let callback = Value::Function(lua.register("requested_key", requested_key).unwrap());
+    let table = lua.create_table().unwrap();
+    let mt = lua.create_table().unwrap();
+    put(&mut lua, mt, "__index", callback);
+    lua.heap_mut().set_metatable(table, Some(mt));
+    let _pin = lua.pin(Value::Table(table));
+    let code = vec![
+        abx(OP_LOADK, 1, 1),
+        abc(OP_SETLIST, 0, 1, 0),
+        abc(OP_GETTABLE, 0, 0, BITRK),
+        abc(OP_GETTABLE, 1, 0, BITRK | 2),
+        returned(1, 1),
+    ];
+    let values = eval(
+        &mut lua,
+        proto(code, vec![text("payload"), number(91.0), text("missing")], 2, 1),
+        &[Value::Table(table)],
+    );
+    assert_eq!(as_text(&lua, values[0]), "missing");
+    // Block 4,194,310 starts at (block - 1) * 50 + 1.
+    assert_eq!(
+        lua.heap().rawget(table, Value::Number(209_715_451.0)),
+        Value::Number(91.0)
+    );
+}

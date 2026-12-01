@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::size_of;
 
-use crate::{TableRef, Value};
+use crate::{TableRef, Value, value::FieldKey};
 
 /// Why a `rawset` was refused. The caller renders it, since Kahlua's wording quotes the key.
 #[derive(Debug, Eq, PartialEq)]
@@ -298,9 +298,9 @@ impl Ordered {
     /// The hint carries only an offset. Checking the live key works across tables, compaction,
     /// and reuse of arena slots without invalidation or keeping heap objects alive.
     #[inline(always)]
-    pub(crate) fn field(&self, key: crate::StrRef, hint: &mut usize) -> Value {
+    pub(crate) fn field(&self, key: FieldKey, hint: &mut usize) -> Value {
         if let Some(Some((Value::Str(stored), value))) = self.entries.get(*hint).map(|entry| entry.pair) {
-            if stored == key {
+            if FieldKey::from(stored) == key {
                 return value;
             }
         }
@@ -311,10 +311,10 @@ impl Ordered {
     }
 
     #[inline(never)]
-    fn indexed_field(&self, key: crate::StrRef, hint: &mut usize) -> Value {
+    fn indexed_field(&self, key: FieldKey, hint: &mut usize) -> Value {
         let key = Key {
             tag: 3,
-            bits: u64::from(key.index),
+            bits: u64::from(key.0),
         };
         if let Some(&at) = self.positions.get(&key) {
             *hint = at;
@@ -475,8 +475,10 @@ impl Table {
         }
     }
 
+    /// The caller keeps the lookup key alive, and entries keep the stored
+    /// keys alive. Their arena indices identify them throughout the lookup.
     #[inline(always)]
-    pub(crate) fn field(&self, key: crate::StrRef, hint: &mut usize) -> Value {
+    pub(crate) fn field(&self, key: FieldKey, hint: &mut usize) -> Value {
         match &self.storage {
             Storage::Ordered(map) => map.field(key, hint),
             _ => Value::Nil,
