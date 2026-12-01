@@ -429,3 +429,156 @@ fn numeric_temporaries_survive_reuse_across_a_counted_loop() {
         assert_eq!(counts[0], counts[1]);
     }
 }
+
+#[test]
+fn field_reads_observe_raw_writes_metatables_and_collection() {
+    let values = run(r#"
+        local function read(t) return t.flag end
+        local t = {flag = 7}
+        local first = read(t)
+        rawset(t, "flag", false)
+        local second = read(t)
+        t.flag = nil
+        local third = read(t)
+        setmetatable(t, {__index = function() return 11 end})
+        local fourth = read(t)
+        local sum = 0
+        for i = 1, 10 do
+            t = {flag = i}
+            sum = sum + read(t)
+            collectgarbage("collect")
+        end
+        return first, second, third, fourth, sum
+    "#);
+    assert_eq!(
+        values,
+        [
+            Value::Number(7.0),
+            Value::Bool(false),
+            Value::Nil,
+            Value::Number(11.0),
+            Value::Number(55.0)
+        ]
+    );
+}
+
+#[test]
+fn a_sequence_iterator_keeps_its_place_when_keys_change() {
+    let values = run(r#"
+        local t = {10, 20, 30}
+        local iter = table.pairs(t)
+        local a = iter()
+        t[2] = nil
+        t[4294967297] = 40
+        t[1.25] = 50
+        t[2] = 60
+        local b = iter()
+        local c = iter()
+        local d = iter()
+        local e = iter()
+        return a,b,c,d,e,t[1],t[4294967297],t[1.25]
+    "#);
+    assert_eq!(
+        values,
+        [1.0, 3.0, 4294967297.0, 1.25, 2.0, 10.0, 40.0, 50.0].map(Value::Number)
+    );
+}
+
+#[test]
+fn ordinary_tables_and_kahlua_arrays_keep_their_fractional_key_semantics() {
+    let values = run(r#"
+        local t, a = {7}, table.newarray()
+        local function set(table, key, value) table[key] = value end
+        set(a, 1.75, 42)
+        set(t, 1.75, 42)
+        local first, fraction, missing = a[1], a[1.25], t[1.25]
+        set(a, 1.25, nil)
+        return first, fraction, missing, a[1], #a, t[1], t[1.75]
+    "#);
+    use Value::{Nil, Number as N};
+    assert_eq!(values, [N(42.0), N(42.0), Nil, Nil, N(0.0), N(7.0), N(42.0)]);
+}
+
+#[test]
+fn deleting_from_a_sequence_at_the_memory_limit_preserves_live_entries() {
+    let mut lua = source_lua();
+    lua.gc_collect();
+    let initial = lua.memory_used();
+    let table = lua.create_table().unwrap();
+    let pin = lua.pin(Value::Table(table));
+    for i in 1..=3 {
+        lua.heap_mut()
+            .rawset(table, Value::Number(f64::from(i)), Value::Bool(true))
+            .unwrap();
+    }
+    let limit = lua.memory_used();
+    lua.set_memory_limit(limit);
+    let error = lua
+        .heap_mut()
+        .rawset(table, Value::Number(1.5), Value::Bool(true))
+        .unwrap_err();
+    assert_eq!(error.kind, kahlua::ErrorKind::Memory);
+    assert_eq!(lua.memory_used(), limit);
+    lua.heap_mut().rawset(table, Value::Number(2.0), Value::Nil).unwrap();
+    assert!(lua.memory_used() < limit);
+    assert_eq!(
+        lua.heap().table(table).entries().collect::<Vec<_>>(),
+        [
+            (Value::Number(1.0), Value::Bool(true)),
+            (Value::Number(3.0), Value::Bool(true)),
+        ]
+    );
+    lua.unpin(pin);
+    lua.gc_collect();
+    assert_eq!(lua.memory_used(), initial);
+}
+
+#[test]
+fn numeric_tail_and_open_calls_preserve_results_and_instruction_counts() {
+    let program = r##"
+        local function plus(x) return x + 1 end
+        local function through(f,x) return f(x) end
+        local function count(f,x) return select("#", f(x)) end
+        local function pair(x) return x,x end
+        local function suffix(...) return select(2, ...) end
+        local a,b = through(plus,7)
+        local c,d = through(math.sqrt,25)
+        local function fixed(f)
+            local v,w = f(2)
+            f(9)
+            return v,w
+        end
+        local e,f = fixed(plus)
+        local g,h = fixed(pair)
+        return a,b,c,d,count(plus,7),count(pair,3),select("#",suffix(1,2,3)),e,f,g,h
+    "##;
+    let execute = |limited| {
+        let mut lua = source_lua();
+        let chunk = lua.load(program, "call results").unwrap();
+        if limited {
+            lua.set_instruction_limit(u64::MAX);
+        }
+        let start = lua.instructions();
+        let values = lua.call(chunk, &[]).unwrap();
+        (values, lua.instructions() - start)
+    };
+    let actual = execute(false);
+    assert_eq!(actual, execute(true));
+    use Value::{Nil, Number as N};
+    assert_eq!(
+        actual.0,
+        [
+            N(8.0),
+            Nil,
+            N(5.0),
+            Nil,
+            N(1.0),
+            N(2.0),
+            N(2.0),
+            N(3.0),
+            Nil,
+            N(2.0),
+            N(2.0)
+        ]
+    );
+}

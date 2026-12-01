@@ -106,7 +106,7 @@ struct Entry {
 /// Kahlua's `KahluaArray`: a table that holds only its `1..=len` indices, in a Java `Object[]`.
 /// `table.newarray` returns one.
 ///
-/// Its length is the highest index ever assigned rather than a border, so a nil below the length is
+/// Its length is the highest occupied index rather than a border, so a nil below the length is
 /// a hole the length keeps. Upstream recomputes the length lazily, on the next `len()`; this
 /// recomputes it in the one `rawset` that can shorten it, which is the same work and leaves no
 /// stale length for `rawset` and `rawget` to read.
@@ -204,6 +204,12 @@ pub(crate) struct Place {
     at: Option<usize>,
 }
 
+impl Place {
+    pub(crate) fn slot(&self) -> Option<usize> {
+        self.at
+    }
+}
+
 /// An insertion-ordered cursor. The serial preserves its place if its last key is removed.
 #[derive(Clone, Debug, Default)]
 pub struct TableCursor {
@@ -213,31 +219,37 @@ pub struct TableCursor {
 }
 
 #[derive(Default)]
-pub struct Table {
+struct Ordered {
     entries: Vec<Entry>,
     positions: HashMap<Key, usize, BuildHasherDefault<TableHasher>>,
     tombstones: usize,
     version: u64,
     serial: u64,
-    /// Kahlua's array-backed table, for the one `table.newarray` returns. Boxed, so a hash table
-    /// pays one pointer for it rather than the array's own fields.
-    array: Option<Box<Array>>,
+}
+
+/// Consecutive positive keys need neither stored keys nor insertion serials.
+/// The first hole or mixed key promotes the sequence to the ordered map.
+enum Storage {
+    Sequence(Vec<Value>),
+    Ordered(Ordered),
+    Array(Box<Array>),
+}
+
+impl Default for Storage {
+    fn default() -> Self {
+        Self::Sequence(Vec::new())
+    }
+}
+
+#[derive(Default)]
+pub struct Table {
+    storage: Storage,
     pub(crate) metatable: Option<TableRef>,
 }
 
-impl Table {
-    /// A `KahluaArray` rather than a `KahluaTableImpl`.
-    pub(crate) fn new_array() -> Self {
-        Self {
-            array: Some(Box::new(Array::new())),
-            ..Self::default()
-        }
-    }
+const ENTRY_BYTES: usize = size_of::<Entry>() + size_of::<(Key, usize)>();
 
-    pub fn is_array(&self) -> bool {
-        self.array.is_some()
-    }
-
+impl Ordered {
     /// A sequential integer key already has an index in the insertion-ordered entries. Only
     /// keys stored elsewhere need a hash entry. Reinserted keys can occur in either location.
     fn position(&self, key: Key) -> Option<usize> {
@@ -251,25 +263,10 @@ impl Table {
         self.positions.get(&key).copied()
     }
 
-    /// Every integer in 1..=i32::MAX is represented exactly at an offset above
-    /// 2^52. Its low bits give the index without a saturating float-to-int cast.
-    /// Other keys can give any hint: the entry must still contain the original key.
-    #[inline]
-    pub(crate) fn number_slot(number: f64) -> usize {
-        const BIAS: f64 = (1u64 << 52) as f64;
-        ((number + BIAS).to_bits() as u32).wrapping_sub(1) as usize
-    }
-
     #[inline(always)]
     pub(crate) fn number(&self, number: f64) -> Value {
-        if self.entries.is_empty() {
-            return self
-                .array
-                .as_deref()
-                .map_or(Value::Nil, |a| a.rawget(Value::Number(number)));
-        }
         if let Some(Some((Value::Number(stored), value))) =
-            self.entries.get(Self::number_slot(number)).map(|entry| entry.pair)
+            self.entries.get(Table::number_slot(number)).map(|entry| entry.pair)
         {
             if stored.to_bits() == number.to_bits() {
                 return value;
@@ -290,19 +287,7 @@ impl Table {
             .map_or(Value::Nil, |(_, v)| v)
     }
 
-    pub(crate) fn next_integer(&self, previous: f64) -> Option<(Value, Value)> {
-        let index = previous + 1.0;
-        let value = self.number(index);
-        (!value.is_nil()).then_some((Value::Number(index), value))
-    }
-
     pub fn rawget(&self, key: Value) -> Value {
-        if let Value::Number(n) = key {
-            return self.number(n);
-        }
-        if let Some(array) = &self.array {
-            return array.rawget(key);
-        }
         Key::new(key)
             .and_then(|key| self.position(key))
             .and_then(|i| self.entries[i].pair)
@@ -350,34 +335,7 @@ impl Table {
         false
     }
 
-    /// Where a key sits now, found once and handed to [`Self::insertion_cost`] and
-    /// [`Self::rawset_at`] so that one write costs one probe. Charging for the write happens in
-    /// between and leaves the table alone, so the position stays good.
-    pub(crate) fn place(&self, key: Value) -> Place {
-        let key = Key::new(key);
-        let at = match (&self.array, key) {
-            (Some(_), _) | (_, None) => None,
-            (None, Some(key)) => self.position(key),
-        };
-        Place { key, at }
-    }
-
-    /// Finds the place and writes in one step, and the same for the charge. The heap charges for a
-    /// write between the two, so it calls them separately; these tests do not.
-    #[cfg(test)]
-    pub(crate) fn rawset(&mut self, key: Value, value: Value) -> Result<(), BadSet> {
-        self.rawset_at(self.place(key), key, value)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn cost(&self, key: Value, value: Value) -> usize {
-        self.insertion_cost(&self.place(key), key, value)
-    }
-
-    pub(crate) fn rawset_at(&mut self, place: Place, key: Value, value: Value) -> Result<(), BadSet> {
-        if let Some(array) = &mut self.array {
-            return array.rawset(key, value);
-        }
+    fn rawset_at(&mut self, place: Place, key: Value, value: Value) -> Result<(), BadSet> {
         let Some(index_key) = place.key else {
             return Err(BadSet::NilKey);
         };
@@ -416,87 +374,26 @@ impl Table {
         Ok(())
     }
 
-    pub(crate) fn allocation_size(&self) -> usize {
-        match &self.array {
-            Some(array) => array.allocation_size(),
-            // Compaction can move a key off its natural index. Reserve its indexing charge at
-            // insertion so removing a key can never require a new memory-limit check.
-            None => {
-                self.entries.len() * size_of::<Entry>()
-                    + (self.entries.len() - self.tombstones) * size_of::<(Key, usize)>()
-            }
-        }
-    }
-
-    /// What a `rawset` at this place is about to allocate, charged before it runs so a memory limit
-    /// bounds the table rather than the allocator.
-    pub(crate) fn insertion_cost(&self, place: &Place, key: Value, value: Value) -> usize {
-        if let Some(array) = &self.array {
-            return array
-                .growth(key, value)
-                .map_or(0, |slots| (slots - array.data.len()) * size_of::<Value>());
-        }
-        if !value.is_nil() && place.at.is_none() {
-            size_of::<Entry>() + size_of::<(Key, usize)>()
-        } else {
-            0
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        match &self.array {
-            Some(array) => array.len == 0,
-            None => self.entries.len() == self.tombstones,
-        }
-    }
-
-    /// `#t`: the array's own length, else `KahluaUtil.len`'s border search.
-    pub fn len(&self) -> usize {
-        if let Some(array) = &self.array {
-            return array.len;
-        }
+    fn len(&self) -> usize {
         if self.positions.is_empty() && self.tombstones == 0 {
             return self.entries.len();
         }
         let (mut low, mut high) = (0, 2 * (self.entries.len() - self.tombstones));
         while low < high {
             let middle = low + (high - low).div_ceil(2);
-            if self.rawget(Value::Number(middle as f64)).is_nil() {
+            if self.number(middle as f64).is_nil() {
                 high = middle - 1;
             } else {
                 low = middle;
             }
         }
-        while !self.rawget(Value::Number((low + 1) as f64)).is_nil() {
+        while !self.number((low + 1) as f64).is_nil() {
             low += 1;
         }
         low
     }
 
-    pub fn metatable(&self) -> Option<TableRef> {
-        self.metatable
-    }
-
-    /// Every live key and value. Exactly one of the two sources holds anything: an array table has
-    /// no hash entries, and a hash table has no array.
-    pub fn entries(&self) -> impl Iterator<Item = (Value, Value)> + '_ {
-        let array = self.array.iter().flat_map(|array| array.entries());
-        array.chain(self.entries.iter().filter_map(|entry| entry.pair))
-    }
-
-    pub fn next(&self, cursor: &mut TableCursor) -> Option<(Value, Value)> {
-        if let Some(array) = &self.array {
-            // KahluaArray's iterator walks 1..len(), skipping the holes, and reads the length again
-            // at every step, so an array that grows while it runs carries on into the new entries.
-            while cursor.index < array.len {
-                cursor.index += 1;
-                let value = array.data[cursor.index - 1];
-                if !value.is_nil() {
-                    return Some((Value::Number(cursor.index as f64), value));
-                }
-            }
-            return None;
-        }
+    fn next(&self, cursor: &mut TableCursor) -> Option<(Value, Value)> {
         if cursor.version != self.version {
             cursor.index = self.entries.partition_point(|entry| entry.serial <= cursor.serial);
             cursor.version = self.version;
@@ -509,6 +406,229 @@ impl Table {
             }
         }
         None
+    }
+}
+
+impl Table {
+    /// Every integer in 1..=i32::MAX is represented exactly at an offset above
+    /// 2^52. Its low bits give the index without a saturating float-to-int cast.
+    /// Other keys can give any hint: the entry must still contain the original key.
+    #[inline]
+    pub(crate) fn number_slot(number: f64) -> usize {
+        const BIAS: f64 = (1u64 << 52) as f64;
+        ((number + BIAS).to_bits() as u32).wrapping_sub(1) as usize
+    }
+
+    pub(crate) fn next_integer(&self, previous: f64) -> Option<(Value, Value)> {
+        let index = previous + 1.0;
+        let value = self.number(index);
+        (!value.is_nil()).then_some((Value::Number(index), value))
+    }
+
+    pub(crate) fn new_array() -> Self {
+        Self {
+            storage: Storage::Array(Box::new(Array::new())),
+            metatable: None,
+        }
+    }
+
+    pub fn is_array(&self) -> bool {
+        matches!(self.storage, Storage::Array(_))
+    }
+
+    pub fn metatable(&self) -> Option<TableRef> {
+        self.metatable
+    }
+
+    pub(crate) fn next_slot(&self) -> usize {
+        match &self.storage {
+            Storage::Sequence(values) => values.len(),
+            Storage::Ordered(map) => map.entries.len(),
+            Storage::Array(_) => 0,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn number(&self, n: f64) -> Value {
+        match &self.storage {
+            Storage::Sequence(values) => {
+                let at = Self::number_slot(n);
+                if let Some(&value) = values.get(at) {
+                    if n == (at + 1) as f64 {
+                        return value;
+                    }
+                }
+                Value::Nil
+            }
+            Storage::Ordered(map) => map.number(n),
+            Storage::Array(array) => array.rawget(Value::Number(n)),
+        }
+    }
+
+    pub fn rawget(&self, key: Value) -> Value {
+        if let Value::Number(n) = key {
+            return self.number(n);
+        }
+        match &self.storage {
+            Storage::Ordered(map) => map.rawget(key),
+            _ => Value::Nil,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn field(&self, key: crate::StrRef, hint: &mut usize) -> Value {
+        match &self.storage {
+            Storage::Ordered(map) => map.field(key, hint),
+            _ => Value::Nil,
+        }
+    }
+
+    pub(crate) fn replace_at(&mut self, at: usize, key: Value, value: Value) -> bool {
+        match &mut self.storage {
+            Storage::Sequence(values) => {
+                if let (Some(slot), Value::Number(n)) = (values.get_mut(at), key) {
+                    if n == (at + 1) as f64 {
+                        *slot = value;
+                        return true;
+                    }
+                }
+                false
+            }
+            Storage::Ordered(map) => map.replace_at(at, key, value),
+            Storage::Array(_) => false,
+        }
+    }
+
+    pub(crate) fn place(&self, key: Value) -> Place {
+        let key = Key::new(key);
+        let at = key.and_then(|k| match &self.storage {
+            Storage::Sequence(values) => k.array_slot().filter(|&at| at < values.len()),
+            Storage::Ordered(map) => map.position(k),
+            Storage::Array(_) => None,
+        });
+        Place { key, at }
+    }
+
+    pub(crate) fn rawset_at(&mut self, place: Place, key: Value, value: Value) -> Result<(), BadSet> {
+        match &mut self.storage {
+            Storage::Ordered(map) => return map.rawset_at(place, key, value),
+            Storage::Array(array) => return array.rawset(key, value),
+            Storage::Sequence(values) => {
+                let Some(k) = place.key else { return Err(BadSet::NilKey) };
+                if value.is_nil() {
+                    if place.at.is_none() {
+                        return Ok(());
+                    }
+                } else if let Some(at) = place.at {
+                    values[at] = value;
+                    return Ok(());
+                } else if k.array_slot() == Some(values.len()) {
+                    values.push(value);
+                    return Ok(());
+                }
+                // A hole or out-of-order insertion needs explicit keys and
+                // insertion serials. Existing cursors already count from one.
+                let mut map = Ordered {
+                    serial: values.len() as u64,
+                    ..Ordered::default()
+                };
+                map.entries.extend(values.drain(..).enumerate().map(|(i, v)| Entry {
+                    serial: i as u64 + 1,
+                    pair: Some((Value::Number((i + 1) as f64), v)),
+                }));
+                map.rawset_at(place, key, value)?;
+                self.storage = Storage::Ordered(map);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn allocation_size(&self) -> usize {
+        match &self.storage {
+            // Reserve each dense key's indexing charge at insertion. Promotion
+            // on deletion must succeed even when the memory limit is full.
+            Storage::Sequence(values) => values.len() * ENTRY_BYTES,
+            Storage::Ordered(map) => {
+                map.entries.len() * size_of::<Entry>()
+                    + (map.entries.len() - map.tombstones) * size_of::<(Key, usize)>()
+            }
+            Storage::Array(array) => array.allocation_size(),
+        }
+    }
+
+    pub(crate) fn insertion_cost(&self, place: &Place, key: Value, value: Value) -> usize {
+        if let Storage::Array(array) = &self.storage {
+            return array
+                .growth(key, value)
+                .map_or(0, |slots| (slots - array.data.len()) * size_of::<Value>());
+        }
+        if !value.is_nil() && place.at.is_none() {
+            ENTRY_BYTES
+        } else {
+            0
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rawset(&mut self, key: Value, value: Value) -> Result<(), BadSet> {
+        self.rawset_at(self.place(key), key, value)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cost(&self, key: Value, value: Value) -> usize {
+        self.insertion_cost(&self.place(key), key, value)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        match &self.storage {
+            Storage::Sequence(values) => values.is_empty(),
+            Storage::Ordered(map) => map.entries.len() == map.tombstones,
+            Storage::Array(array) => array.len == 0,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match &self.storage {
+            Storage::Sequence(values) => values.len(),
+            Storage::Ordered(map) => map.len(),
+            Storage::Array(array) => array.len,
+        }
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = (Value, Value)> + '_ {
+        let (dense, ordered, array) = match &self.storage {
+            Storage::Sequence(v) => (v.as_slice(), &[][..], None),
+            Storage::Ordered(map) => (&[][..], map.entries.as_slice(), None),
+            Storage::Array(a) => (&[][..], &[][..], Some(&**a)),
+        };
+        dense
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| (Value::Number((i + 1) as f64), v))
+            .chain(ordered.iter().filter_map(|e| e.pair))
+            .chain(array.into_iter().flat_map(Array::entries))
+    }
+
+    pub fn next(&self, cursor: &mut TableCursor) -> Option<(Value, Value)> {
+        match &self.storage {
+            Storage::Sequence(values) => {
+                let value = *values.get(cursor.index)?;
+                cursor.index += 1;
+                cursor.serial = cursor.index as u64;
+                Some((Value::Number(cursor.index as f64), value))
+            }
+            Storage::Ordered(map) => map.next(cursor),
+            Storage::Array(array) => {
+                while cursor.index < array.len {
+                    cursor.index += 1;
+                    let value = array.data[cursor.index - 1];
+                    if !value.is_nil() {
+                        return Some((Value::Number(cursor.index as f64), value));
+                    }
+                }
+                None
+            }
+        }
     }
 }
 

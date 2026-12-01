@@ -2,7 +2,9 @@
 //! payloads, but select common operand modes once, before the prototype runs.
 use kahlua_compiler::opcode::*;
 
-use super::threaded::{ADD_RR, CALL_ONE, DIV_RR, FIELD, Handler, MUL_RR, SLOW, SUB_RR, TABLE_NEXT, pair, step};
+use super::threaded::{
+    ADD_RR, CALL_ONE, CALL_RESULT, DIV_RR, FIELD, Handler, MUL_RR, SLOW, SUB_RR, TABLE_NEXT, TAIL_RESULT, pair, step,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Instruction {
@@ -103,6 +105,8 @@ impl Instruction {
             OP_UNM,
             OP_LEN,
             OP_SETTABLE,
+            OP_NEWTABLE,
+            OP_SETUPVAL,
             OP_GETUPVAL,
             OP_EQ,
             OP_LT,
@@ -124,6 +128,8 @@ impl Instruction {
             OP_POW,
             TABLE_NEXT,
             CALL_ONE,
+            CALL_RESULT,
+            TAIL_RESULT,
             FIELD,
             OP_GETTABLE
         );
@@ -144,8 +150,9 @@ fn kind(i: u32) -> u32 {
         OP_GETTABLE if is_k(c(i)) => FIELD,
         OP_CALL if c(i) == 2 && b(i) > 0 && b(i) < 256 => CALL_ONE,
         OP_TFORLOOP => TABLE_NEXT,
-        OP_CALL | OP_TAILCALL | OP_RETURN | OP_NEWTABLE | OP_CLOSURE | OP_CLOSE | OP_CONCAT | OP_SETUPVAL
-        | OP_SETGLOBAL | OP_SETLIST | OP_VARARG => SLOW,
+        OP_CALL => CALL_RESULT,
+        OP_TAILCALL => TAIL_RESULT,
+        OP_RETURN | OP_CLOSURE | OP_CLOSE | OP_CONCAT | OP_SETGLOBAL | OP_SETLIST | OP_VARARG => SLOW,
         n => n,
     }
 }

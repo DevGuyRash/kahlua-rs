@@ -297,6 +297,74 @@ impl Vm {
         Ok(())
     }
 
+    /// Fixed-parameter Lua calls can install the new window while the caller,
+    /// closure and prototype are already in hand. An open register in the
+    /// argument area needs the separate frame storage provided by push_call.
+    fn enter_fixed(
+        &mut self,
+        window: &mut Window,
+        function: FnRef,
+        dest: u8,
+        nargs: usize,
+        count: Option<u8>,
+    ) -> Result<bool, Error> {
+        let closure = self.heap.closures.get(function.arena_handle());
+        let proto = self.heap.protos.get(closure.proto.into());
+        let (vararg, registers, params, proto_ref, env) =
+            (proto.vararg, proto.registers, proto.params, closure.proto, closure.env);
+        let co = self.heap.coroutines.get(window.co.into());
+        let start = window.base + usize::from(dest);
+        if vararg || co.open.last().is_some_and(|&(at, _)| at >= start) {
+            return Ok(false);
+        }
+        checkpoint(&self.interrupt, self.instruction_limit, self.remaining)?;
+        let caller = co.frames.last().unwrap();
+        let slack = caller.slack + 1;
+        let end = start + registers;
+        if end + slack > self.max_stack || window.frames >= self.max_frames {
+            return Err(Error::of(ErrorKind::StackOverflow, "Stack overflow"));
+        }
+        let old_len = self.stack.len();
+        let growth = end.saturating_sub(old_len) * size_of::<Value>();
+        self.heap.charge_stack(growth + size_of::<Frame>())?;
+        // The VM keeps arguments adjacent to their destination. Copy them
+        // before truncating: a call may supply more arguments than parameters.
+        let kept = nargs.min(params);
+        self.stack.copy_within(start + 1..start + 1 + kept, start);
+        self.stack.truncate(start + kept);
+        self.stack.resize(end, Value::Nil);
+        self.heap.bytes -= old_len.saturating_sub(end) * size_of::<Value>();
+        let co = self.heap.coroutines.get_mut(window.co.into());
+        let caller = co.frames.last_mut().unwrap();
+        caller.pc = window.pc;
+        let frame = Frame {
+            function,
+            start,
+            base: start,
+            top: end,
+            pc: 0,
+            registers,
+            kind: FrameKind::Lua,
+            can_yield: co.parent.is_some() && caller.can_yield,
+            return_to: ReturnTo::Registers { dest, count },
+            slack,
+            shift: slack,
+        };
+        co.frames.push(frame);
+        *window = Window {
+            co: window.co,
+            frames: window.frames + 1,
+            start,
+            base: start,
+            top: end,
+            pc: 0,
+            function,
+            proto: proto_ref,
+            env,
+        };
+        Ok(true)
+    }
+
     fn run(&mut self, boundary: CoRef, depth: usize) -> Result<(), Error> {
         loop {
             if self.current == boundary && self.active().frames.len() == depth {
@@ -923,6 +991,11 @@ impl Vm {
                         }
                     };
                     let fun = self.get(ra);
+                    if let (Value::Function(function), ReturnTo::Registers { dest, count }) = (fun, to) {
+                        if !function.is_native() && self.enter_fixed(window, function, dest, nargs, count)? {
+                            continue;
+                        }
+                    }
                     self.store_pc(window);
                     self.start_call(fun, Args::Stack(ra + 1, nargs), to, CallStyle::Bytecode)?;
                     if let Value::Function(function) = fun {

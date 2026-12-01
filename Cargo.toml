@@ -17,8 +17,8 @@ all = { level = "warn", priority = -1 }
 
 [profile.release]
 debug = 1
-lto = "thin"
-codegen-units = 4
+lto = "fat"
+codegen-units = 1
 
 [profile.test]
 opt-level = 1

@@ -46,6 +46,8 @@ impl<T> Default for Arena<T> {
 }
 
 impl<T> Arena<T> {
+    pub(crate) const SLOT_BYTES: usize = size_of::<Slot<T>>();
+
     pub fn len(&self) -> usize {
         self.len
     }

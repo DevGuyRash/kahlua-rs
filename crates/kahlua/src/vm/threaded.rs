@@ -18,7 +18,33 @@ pub(super) const SLOW: u32 = ADD_RR + 5;
 pub(super) const CALL_ONE: u32 = SLOW + 1;
 pub(super) const TABLE_NEXT: u32 = CALL_ONE + 1;
 
+pub(super) const CALL_RESULT: u32 = TABLE_NEXT + 1;
+pub(super) const TAIL_RESULT: u32 = CALL_RESULT + 1;
+
 pub(super) type Handler = fn(&mut Context<'_>, &mut Bank, &Instruction, &[Instruction]);
+
+/// A batch may allocate while it stays below the next safe point. The slow
+/// instruction owns memory-limit errors and the allocation that triggers GC.
+struct BatchBudget<'a> {
+    bytes: &'a mut usize,
+    allocated: &'a mut usize,
+    ceiling: usize,
+}
+
+impl BatchBudget<'_> {
+    fn charge(&mut self, cost: usize) -> bool {
+        let allocated = self.allocated.saturating_add(cost);
+        if allocated >= self.ceiling {
+            return false;
+        }
+        let Some(bytes) = self.bytes.checked_add(cost) else {
+            return false;
+        };
+        *self.allocated = allocated;
+        *self.bytes = bytes;
+        true
+    }
+}
 
 pub(super) struct Context<'a> {
     end_pc: usize,
@@ -26,18 +52,20 @@ pub(super) struct Context<'a> {
     live: usize,
     extra: &'a mut [Value],
     end: End,
-    prefix: &'a [Value],
+    prefix: &'a mut [Value],
     constants: &'a [Value],
     tables: &'a mut Arena<Table>,
+    budget: BatchBudget<'a>,
     strings: &'a Arena<LuaStr>,
     closures: &'a Arena<LuaClosure>,
-    upvalues: &'a Arena<UpValue>,
+    upvalues: &'a mut Arena<UpValue>,
     field_slots: &'a mut [usize; 1024],
     env: TableRef,
     function: FnRef,
     co: CoRef,
     base: usize,
     dialect: Dialect,
+    bool_metatable: bool,
     userdata: &'a mut Arena<crate::heap::Userdata>,
     natives: &'a Arena<super::NativeClosure>,
     protos: &'a Arena<super::LoadedProto>,
@@ -54,6 +82,8 @@ enum End {
     More(usize),
     Slow(usize),
     Jump(usize, isize),
+    OpenResult(usize, usize),
+    TailResult(usize, u8),
     BadFor(usize, Value),
 }
 
@@ -92,15 +122,21 @@ pub(super) fn batch(vm: &mut Vm, window: &mut Window) -> Result<Option<u32>, Err
         end: End::More(window.pc),
         constants: &proto.constants,
         tables: &mut vm.heap.tables,
+        budget: BatchBudget {
+            bytes: &mut vm.heap.bytes,
+            allocated: &mut vm.heap.allocated,
+            ceiling: if vm.heap.limit.is_none() { vm.heap.threshold } else { 0 },
+        },
         strings: &vm.heap.strings,
         closures: &vm.heap.closures,
-        upvalues: &vm.heap.upvalues,
+        upvalues: &mut vm.heap.upvalues,
         field_slots: &mut vm.field_slots,
         env: window.env,
         function: window.function,
         co: window.co,
         base: window.base,
         dialect: vm.dialect,
+        bool_metatable: vm.metatables[crate::ValueType::Boolean as usize].is_some(),
         userdata: &mut vm.heap.userdata,
         natives: &vm.heap.natives,
         protos: &vm.heap.protos,
@@ -131,7 +167,12 @@ pub(super) fn batch(vm: &mut Vm, window: &mut Window) -> Result<Option<u32>, Err
         cx.extra_steps = 0;
         dispatch(&mut cx, regs, code);
         let pc = match cx.end {
-            End::More(pc) | End::Slow(pc) | End::Jump(pc, _) | End::BadFor(pc, _) => pc,
+            End::More(pc)
+            | End::Slow(pc)
+            | End::Jump(pc, _)
+            | End::BadFor(pc, _)
+            | End::OpenResult(pc, _)
+            | End::TailResult(pc, _) => pc,
         };
         window.pc = pc;
         // The PC span includes skipped words and excludes the bytecode of
@@ -148,6 +189,19 @@ pub(super) fn batch(vm: &mut Vm, window: &mut Window) -> Result<Option<u32>, Err
                 }
                 window.pc = pc.wrapping_add_signed(offset);
             }
+            End::OpenResult(_, top) => {
+                window.top = window.base + top;
+                vm.heap
+                    .coroutines
+                    .get_mut(window.co.into())
+                    .frames
+                    .last_mut()
+                    .unwrap()
+                    .top = window.top;
+                return Ok(None);
+            }
+            // The callee returned one value. Deliver it through the caller's continuation.
+            End::TailResult(_, dest) => return Ok(Some(abc(OP_RETURN, u32::from(dest), 2, 0))),
             End::BadFor(_, v) => return Err(vm.for_number_error(v)),
         }
         if vm.stress {
@@ -211,7 +265,7 @@ impl Context<'_> {
             && !self.interrupt.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn numeric_call(&self, regs: &Bank, dest: usize, nargs: usize) -> Option<(Value, usize)> {
+    fn numeric_call<const ONE: bool>(&self, regs: &Bank, dest: usize, nargs: usize) -> Option<(Value, usize)> {
         let Value::Function(function) = regs[dest] else {
             return None;
         };
@@ -222,7 +276,7 @@ impl Context<'_> {
         if function.is_native() {
             let (value, push) = match (self.natives.get(function.arena_handle()).code, *args.first()?) {
                 (super::NativeCode::UnaryMath { eval, .. }, Value::Number(n)) => (Value::Number(eval(n)), 1),
-                (super::NativeCode::Select, Value::Number(i)) => {
+                (super::NativeCode::Select, Value::Number(i)) if ONE => {
                     let count = crate::stdlib::base::select_suffix(i, nargs);
                     (args.get(nargs - count).copied().unwrap_or(Value::Nil), 0)
                 }
@@ -356,8 +410,32 @@ fn perform<const OPCODE: u32>(
                 next = 1;
             }
         }
+        CALL_RESULT | TAIL_RESULT => {
+            let end = if b(i) == 0 { cx.live } else { ra + b(i) as usize };
+            if end > BANK_SIZE || end <= ra {
+                return Err(slow);
+            }
+            let (value, steps) = cx.numeric_call::<false>(regs, ra, end - ra - 1).ok_or(slow)?;
+            cx.extra_steps += steps as u64;
+            if OPCODE == TAIL_RESULT {
+                regs[ra] = value;
+                return Err(End::TailResult(cx.end_pc - tail.len(), inst.a));
+            }
+            let wanted = c(i).checked_sub(1);
+            let keep = usize::from(wanted != Some(0));
+            if keep > 0 {
+                regs[ra] = value;
+            }
+            let upper = (inst.c as usize).max(ra + wanted.unwrap_or(1) as usize);
+            if ra + keep < upper {
+                regs[ra + keep..upper].fill(Value::Nil);
+            }
+            if wanted.is_none() && ra + 1 != cx.live {
+                return Err(End::OpenResult(cx.end_pc - tail.len(), ra + 1));
+            }
+        }
         CALL_ONE => {
-            let (value, steps) = cx.numeric_call(regs, ra, inst.b as usize - 1).ok_or(slow)?;
+            let (value, steps) = cx.numeric_call::<true>(regs, ra, inst.b as usize - 1).ok_or(slow)?;
             regs[ra] = value;
             if ra + 1 < inst.c as usize {
                 regs[ra + 1..inst.c as usize].fill(Value::Nil);
@@ -401,22 +479,65 @@ fn perform<const OPCODE: u32>(
             }
             regs[ra] = value;
         }
+        OP_NEWTABLE => {
+            let cost = Arena::<Table>::SLOT_BYTES;
+            if !cx.budget.charge(cost) {
+                return Err(slow);
+            }
+            regs[ra] = Value::Table(cx.tables.insert(Table::default()).into());
+        }
         OP_SETTABLE => {
-            let Value::Table(table) = regs[ra] else {
+            let Value::Table(reference) = regs[ra] else {
                 return Err(slow);
             };
             let key = operand(b(i));
             let value = operand(c(i));
-            if value.is_nil() {
-                return Err(slow);
-            }
-            let at = match key {
+            let table = cx.tables.get_mut(reference.into());
+            let hint = match key {
                 Value::Str(s) => cx.field_slots[s.index as usize % 1024],
                 Value::Number(n) if n >= 1.0 => Table::number_slot(n),
-                _ => return Err(slow),
+                _ => usize::MAX,
             };
-            if !cx.tables.get_mut(table.into()).replace_at(at, key, value) {
+            if !value.is_nil() && table.replace_at(hint, key, value) {
+                return Ok(0);
+            }
+            if table.metatable().is_some() || table.is_array() || key.is_nil() {
                 return Err(slow);
+            }
+            let place = table.place(key);
+            if value.is_nil() {
+                if place.slot().is_some() {
+                    return Err(slow);
+                }
+            } else {
+                let cost = table.insertion_cost(&place, key, value);
+                if !cx.budget.charge(cost) {
+                    return Err(slow);
+                }
+                if let Value::Str(s) = key {
+                    cx.field_slots[s.index as usize % 1024] = place.slot().unwrap_or_else(|| table.next_slot());
+                }
+                table
+                    .rawset_at(place, key, value)
+                    .expect("ordinary table with a non-nil key");
+            }
+        }
+        OP_SETUPVAL => {
+            let closure = cx.closures.get(cx.function.arena_handle());
+            let up = cx.upvalues.get_mut(closure.upvalues[b(i) as usize].into());
+            match *up {
+                UpValue::Closed(_) => *up = UpValue::Closed(regs[ra]),
+                UpValue::Open(co, index) if co == cx.co => {
+                    let value = regs[ra];
+                    if index < cx.base {
+                        cx.prefix[index] = value;
+                    } else if index - cx.base < BANK_SIZE {
+                        regs[index - cx.base] = value;
+                    } else {
+                        cx.extra[index - cx.base - BANK_SIZE] = value;
+                    }
+                }
+                _ => return Err(slow),
             }
         }
         OP_GETUPVAL => {
@@ -440,6 +561,9 @@ fn perform<const OPCODE: u32>(
             (Value::Number(x), Value::Number(y)) => {
                 let yes = Vm::compare_numbers(OPCODE, x, y);
                 next += usize::from(yes == (a(i) == 0));
+            }
+            (Value::Bool(x), Value::Bool(y)) if OPCODE == OP_EQ && (x == y || !cx.bool_metatable) => {
+                next += usize::from((x == y) == (a(i) == 0));
             }
             (Value::Nil, other) | (other, Value::Nil) if OPCODE == OP_EQ => {
                 next += usize::from(other.is_nil() == (a(i) == 0));
