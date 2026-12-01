@@ -86,7 +86,14 @@ pub fn write_double(d: f64, out: &mut [u8; MAX_NUMBER_TEXT]) -> usize {
     } else if exp_field == 0 && frac == 0 {
         buffer.write_str(if negative { "-0.0" } else { "0.0" })
     } else {
-        let (significand, exponent) = shortest(exp_field, frac);
+        let (m, e) = if exp_field == 0 {
+            (frac, -1074)
+        } else {
+            (frac | HIDDEN, exp_field - 1075)
+        };
+        let (significand, exponent) = shortest_by_rust(f64::from_bits(bits & !(1 << 63)))
+            .filter(|&(_, q)| !may_be_a_tie(m, e, q))
+            .unwrap_or_else(|| shortest(exp_field, frac));
         layout(&mut buffer, negative, significand, exponent)
     };
     written.expect("a number's text fits in MAX_NUMBER_TEXT bytes");
@@ -152,6 +159,55 @@ struct Interval {
     upper: u64,
     scale: i32,
     closed: bool,
+}
+
+/// The same decimal as [`shortest`], from Rust's own formatting where the two agree: Rust prints the shortest
+/// decimal that reads back as `d`, and among those the closest to it, which is the specification's choice whenever
+/// that decimal has two digits or more. A one-digit decimal is where the specification also weighs the two-digit
+/// ones (so `Double.MIN_VALUE` is `4.9E-324`, not `5.0E-324`), and that case is left to the exact search.
+fn shortest_by_rust(d: f64) -> Option<(u64, i32)> {
+    let mut text = [0u8; MAX_NUMBER_TEXT];
+    let mut buffer = Buffer { out: &mut text, len: 0 };
+    write!(buffer, "{d:e}").ok()?;
+    let len = buffer.len;
+    let text = &text[..len];
+    let e = text.iter().position(|&b| b == b'e')?;
+    let mut significand = 0u64;
+    let mut count = 0i32;
+    for &b in &text[..e] {
+        if b.is_ascii_digit() {
+            significand = significand * 10 + u64::from(b - b'0');
+            count += 1;
+        }
+    }
+    let exponent: i32 = core::str::from_utf8(&text[e + 1..]).ok()?.parse().ok()?;
+    (count >= 2).then_some((significand, exponent - (count - 1)))
+}
+
+/// Whether `m * 2^e` could lie exactly halfway between two decimals whose last digit has the scale `10^q`, the
+/// one case where Rust's choice and the specification's (the even one) can part. A midpoint ends in a 5 one place
+/// below that scale, so the value times `10^(1-q)` would be a whole number; when it is not, there is no tie.
+fn may_be_a_tie(m: u64, e: i32, q: i32) -> bool {
+    let zeros = m.trailing_zeros() as i32;
+    let (odd, e) = (m >> zeros, e + zeros);
+    let k = 1 - q;
+    if k >= 0 {
+        // odd * 2^e * 2^k * 5^k is whole when the power of two is not negative.
+        return e + k >= 0;
+    }
+    // odd * 2^e / (2^-k * 5^-k): the twos must cover 2^-k and the odd part must hold 5^-k.
+    let need = -k;
+    if e < need {
+        return false;
+    }
+    let mut rest = odd;
+    for _ in 0..need {
+        if rest % 5 != 0 {
+            return false;
+        }
+        rest /= 5;
+    }
+    true
 }
 
 /// The decimal `significand * 10^exponent` that `Double.toString` selects, with no trailing zero in the
@@ -371,6 +427,48 @@ fn layout<W: Write>(out: &mut W, negative: bool, significand: u64, exponent: i32
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rusts_shortest_decimal_is_the_exact_search_wherever_it_answers() {
+        // The exact search follows the specification step by step, so it is the oracle for the fast path, over
+        // random bit patterns of every exponent and over random values near powers of ten.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut checked = 0;
+        for i in 0..400_000 {
+            let bits = if i % 2 == 0 {
+                next()
+            } else {
+                (next() % 600 + 1).to_string().parse::<f64>().unwrap().to_bits() ^ (next() & 0xff)
+            };
+            let d = f64::from_bits(bits & !(1 << 63));
+            if !d.is_finite() || d == 0.0 {
+                continue;
+            }
+            let exp_field = ((d.to_bits() >> super::FRAC_BITS) as i32) & super::EXP_MASK;
+            let frac = d.to_bits() & super::FRAC_MASK;
+            let (m, e) = if exp_field == 0 {
+                (frac, -1074)
+            } else {
+                (frac | super::HIDDEN, exp_field - 1075)
+            };
+            if let Some(fast) = super::shortest_by_rust(d).filter(|&(_, q)| !super::may_be_a_tie(m, e, q)) {
+                assert_eq!(
+                    super::canonical(fast),
+                    super::shortest(exp_field, frac),
+                    "{d:e} ({:#x})",
+                    d.to_bits()
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 300_000, "only {checked} values took the fast path");
+    }
+
     use super::*;
 
     // Layouts quoted in the Double.toString documentation and in the Lua manual's examples.
