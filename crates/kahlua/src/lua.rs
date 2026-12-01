@@ -70,7 +70,7 @@ impl Lua {
                 registry,
                 main,
                 current: main,
-                stack: Vec::new(),
+                stack: Default::default(),
                 oom,
                 empty,
                 metatables: [None; 8],

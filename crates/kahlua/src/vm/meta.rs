@@ -222,7 +222,11 @@ impl Vm {
         if fun.is_nil() {
             return Err(Error::runtime(format!("{} not defined for operands", name.text())));
         }
-        self.meta_call(fun, [lhs, rhs, Value::Nil], ReturnTo::One(dest))?;
+        self.meta_call(
+            fun,
+            [lhs, rhs, Value::Nil],
+            ReturnTo::One((dest - self.frame().base) as u8),
+        )?;
         Ok(Flow::Frame)
     }
 
@@ -322,9 +326,9 @@ impl Vm {
                 fun,
                 [left, result, Value::Nil],
                 ReturnTo::Concat {
-                    dest,
-                    first,
-                    next: next - 1,
+                    dest: (dest - self.frame().base) as u8,
+                    first: (first - self.frame().base) as u8,
+                    next: (next - 1 - self.frame().base) as u8,
                 },
             )?;
         }

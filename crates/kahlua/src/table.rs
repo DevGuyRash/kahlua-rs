@@ -251,7 +251,55 @@ impl Table {
         self.positions.get(&key).copied()
     }
 
+    /// Every integer in 1..=i32::MAX is represented exactly at an offset above
+    /// 2^52. Its low bits give the index without a saturating float-to-int cast.
+    /// Other keys can give any hint: the entry must still contain the original key.
+    #[inline]
+    pub(crate) fn number_slot(number: f64) -> usize {
+        const BIAS: f64 = (1u64 << 52) as f64;
+        ((number + BIAS).to_bits() as u32).wrapping_sub(1) as usize
+    }
+
+    #[inline(always)]
+    pub(crate) fn number(&self, number: f64) -> Value {
+        if self.entries.is_empty() {
+            return self
+                .array
+                .as_deref()
+                .map_or(Value::Nil, |a| a.rawget(Value::Number(number)));
+        }
+        if let Some(Some((Value::Number(stored), value))) =
+            self.entries.get(Self::number_slot(number)).map(|entry| entry.pair)
+        {
+            if stored.to_bits() == number.to_bits() {
+                return value;
+            }
+        }
+        if self.positions.is_empty() {
+            return Value::Nil;
+        }
+        self.indexed_number(number)
+    }
+
+    #[inline(never)]
+    fn indexed_number(&self, number: f64) -> Value {
+        let key = Key::new(Value::Number(number)).unwrap();
+        self.positions
+            .get(&key)
+            .and_then(|&i| self.entries[i].pair)
+            .map_or(Value::Nil, |(_, v)| v)
+    }
+
+    pub(crate) fn next_integer(&self, previous: f64) -> Option<(Value, Value)> {
+        let index = previous + 1.0;
+        let value = self.number(index);
+        (!value.is_nil()).then_some((Value::Number(index), value))
+    }
+
     pub fn rawget(&self, key: Value) -> Value {
+        if let Value::Number(n) = key {
+            return self.number(n);
+        }
         if let Some(array) = &self.array {
             return array.rawget(key);
         }
@@ -264,13 +312,21 @@ impl Table {
     /// Tables built by the same constructor tend to put a field at the same insertion position.
     /// The hint carries only an offset. Checking the live key works across tables, compaction,
     /// and reuse of arena slots without invalidation or keeping heap objects alive.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn field(&self, key: crate::StrRef, hint: &mut usize) -> Value {
         if let Some(Some((Value::Str(stored), value))) = self.entries.get(*hint).map(|entry| entry.pair) {
             if stored == key {
                 return value;
             }
         }
+        if self.positions.is_empty() {
+            return Value::Nil;
+        }
+        self.indexed_field(key, hint)
+    }
+
+    #[inline(never)]
+    fn indexed_field(&self, key: crate::StrRef, hint: &mut usize) -> Value {
         let key = Key {
             tag: 3,
             bits: u64::from(key.index),

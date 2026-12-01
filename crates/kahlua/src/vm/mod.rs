@@ -1,8 +1,12 @@
 mod context;
+mod decode;
 mod execute;
 mod meta;
 mod numeric;
+mod registers;
+mod threaded;
 mod validate;
+use registers::Registers;
 
 use std::{
     mem::size_of,
@@ -30,6 +34,8 @@ pub enum Ret {
 pub(crate) enum NativeCode {
     Host(NativeFn),
     Select,
+    IPairsStep,
+    PairsStep,
     UnaryMath { name: &'static str, eval: fn(f64) -> f64 },
     ProtectedCall,
     Resume,
@@ -49,7 +55,7 @@ impl NativeClosure {
 
 pub(crate) struct LoadedProto {
     pub source: Arc<str>,
-    pub code: Box<[u32]>,
+    code: decode::Program,
     pub constants: Box<[Value]>,
     numeric_plans: Box<[numeric::NumericPlan]>,
     pub children: Box<[ProtoRef]>,
@@ -63,7 +69,7 @@ pub(crate) struct LoadedProto {
 impl LoadedProto {
     pub fn allocation_size(&self) -> usize {
         self.source.len()
-            + size_of_val(&*self.code)
+            + self.code.bytes()
             + size_of_val(&*self.constants)
             + size_of_val(&*self.numeric_plans)
             + self
@@ -94,15 +100,17 @@ pub(crate) enum UpValue {
     Closed(Value),
 }
 
+/// Bytecode continuations refer to registers of the frame that receives the
+/// result. Their indices fit in one byte regardless of the coroutine's depth.
 #[derive(Clone, Copy)]
 enum ReturnTo {
     Boundary,
-    Registers { dest: usize, count: Option<usize> },
-    One(usize),
+    Registers { dest: u8, count: Option<u8> },
+    One(u8),
     Discard,
     Compare { invert: bool, skip_if: bool },
-    GenericFor { base: usize, count: usize },
-    Concat { dest: usize, first: usize, next: usize },
+    GenericFor { base: u8, count: u8 },
+    Concat { dest: u8, first: u8, next: u8 },
     Tail,
     Protected,
 }
@@ -113,6 +121,19 @@ enum FrameKind {
     Native,
     Protected,
     Resume,
+}
+
+/// What the interpreter loop reads for every instruction of one Lua frame.
+struct Window {
+    co: CoRef,
+    frames: usize,
+    start: usize,
+    base: usize,
+    top: usize,
+    pc: usize,
+    function: FnRef,
+    proto: ProtoRef,
+    env: TableRef,
 }
 
 #[derive(Clone, Copy)]
@@ -145,7 +166,7 @@ pub(crate) struct Coroutine {
     pub env: TableRef,
     pub parent: Option<CoRef>,
     pub entry: Option<FnRef>,
-    pub stack: Vec<Value>,
+    pub stack: Registers,
     pub frames: Vec<Frame>,
     /// The upvalues still pointing into this coroutine's stack, by ascending stack index, as
     /// Kahlua's `Coroutine.liveUpvalues` vector is. Captures arrive in ascending order and
@@ -160,7 +181,7 @@ impl Coroutine {
             env,
             entry,
             parent: None,
-            stack: Vec::new(),
+            stack: Registers::default(),
             frames: Vec::new(),
             open: Vec::new(),
             suspended: None,
@@ -201,9 +222,8 @@ pub(crate) struct Vm {
     pub names: Box<[crate::StrRef]>,
     pub main: CoRef,
     pub current: CoRef,
-    /// The running coroutine's value stack, held here rather than in its arena slot while it runs, so
-    /// a register is one field away. `switch_to` swaps it with the heap's copy.
-    pub(crate) stack: Vec<Value>,
+    /// The active register bank. The collector traces the live prefix of each stack.
+    pub(crate) stack: Registers,
     pub pins: std::collections::HashMap<u64, Value>,
     pub oom: Value,
     pub empty: Value,
@@ -241,15 +261,15 @@ impl Vm {
         self.heap.coroutines.get_mut(self.current.into())
     }
 
-    /// Makes `co` the running coroutine: the running one's value stack goes back to its arena slot and
-    /// `co`'s comes out into `self.stack`.
+    /// Park the live prefix and restore the incoming coroutine into the same register bank.
     pub(crate) fn switch_to(&mut self, co: CoRef) {
         if co == self.current {
             return;
         }
-        let running = std::mem::take(&mut self.stack);
-        self.heap.coroutines.get_mut(self.current.into()).stack = running;
-        self.stack = std::mem::take(&mut self.heap.coroutines.get_mut(co.into()).stack);
+        let running = &mut self.heap.coroutines.get_mut(self.current.into()).stack;
+        self.stack.transfer_to(running);
+        let incoming = &mut self.heap.coroutines.get_mut(co.into()).stack;
+        incoming.transfer_to(&mut self.stack);
         self.current = co;
     }
 

@@ -7,10 +7,10 @@ use kahlua_compiler::opcode::*;
 const COROUTINE_CHANGED: &str = "Internal Kahlua error - coroutine changed in pcall";
 
 use super::{
-    Ctx, Frame, FrameKind, MAX_NATIVE_DEPTH, NativeCode, Ret, ReturnTo, UpValue, Vm,
+    Ctx, Frame, FrameKind, MAX_NATIVE_DEPTH, NativeCode, Ret, ReturnTo, UpValue, Vm, Window,
     meta::{Lookup, Name},
 };
-use crate::{CoRef, Error, ErrorKind, FnRef, TableRef, Value, heap::OUT_OF_MEMORY, value::ProtoRef};
+use crate::{CoRef, Error, ErrorKind, FnRef, Value, heap::OUT_OF_MEMORY};
 
 #[derive(Clone, Copy)]
 pub(super) enum Args<'a> {
@@ -24,19 +24,6 @@ pub(super) enum Args<'a> {
 pub(super) enum Flow {
     Same,
     Frame,
-}
-
-/// What the interpreter loop reads for every instruction of one Lua frame.
-struct Window {
-    co: CoRef,
-    frames: usize,
-    start: usize,
-    base: usize,
-    top: usize,
-    pc: usize,
-    function: FnRef,
-    proto: ProtoRef,
-    env: TableRef,
 }
 
 #[derive(Clone, Copy)]
@@ -55,7 +42,11 @@ impl Args<'_> {
     }
 }
 
-fn checkpoint(interrupt: &std::sync::atomic::AtomicBool, limit: Option<u64>, remaining: u64) -> Result<(), Error> {
+pub(super) fn checkpoint(
+    interrupt: &std::sync::atomic::AtomicBool,
+    limit: Option<u64>,
+    remaining: u64,
+) -> Result<(), Error> {
     if interrupt.load(Ordering::Relaxed) {
         return Err(Error::of(ErrorKind::Interrupt, "interrupted"));
     }
@@ -163,8 +154,8 @@ impl Vm {
         let tail = matches!(to, ReturnTo::Tail);
         let replacing = tail && !function.is_native();
         let reuse = match to {
-            ReturnTo::Registers { dest, .. } => Some(dest),
-            ReturnTo::GenericFor { base, .. } => Some(base + 3),
+            ReturnTo::Registers { dest, .. } => Some(dest as usize),
+            ReturnTo::GenericFor { base, .. } => Some(base as usize + 3),
             _ => None,
         };
         // Everything this call reads of the coroutine it is pushing onto, in one arena access, and
@@ -191,7 +182,10 @@ impl Vm {
         };
         let start = if let Some((previous_start, ..)) = previous {
             previous_start
-        } else if let Some(base) = reuse.filter(|&base| highest_open.is_none_or(|index| index < base)) {
+        } else if let Some(base) = reuse
+            .map(|reg| caller_base + reg)
+            .filter(|&base| highest_open.is_none_or(|index| index < base))
+        {
             base
         } else {
             old_len
@@ -313,7 +307,7 @@ impl Vm {
                 let len = self.stack.len();
                 self.complete_resume(0, len, 0)
             } else if self.frame_kind() == FrameKind::Lua {
-                self.run_lua_frame()
+                self.run_lua_frames()
             } else {
                 self.safe_point();
                 self.invoke_native(boundary)
@@ -391,7 +385,11 @@ impl Vm {
         let frame = self.frame();
         let code = self.heap.native(frame.function).code;
         match code {
-            NativeCode::Host(_) | NativeCode::Select | NativeCode::UnaryMath { .. } => {
+            NativeCode::Host(_)
+            | NativeCode::Select
+            | NativeCode::IPairsStep
+            | NativeCode::PairsStep
+            | NativeCode::UnaryMath { .. } => {
                 let mut ctx = Ctx {
                     vm: self,
                     base: frame.base,
@@ -401,6 +399,8 @@ impl Vm {
                 let result = match code {
                     NativeCode::Host(function) => function(&mut ctx),
                     NativeCode::Select => crate::stdlib::base::select(&mut ctx),
+                    NativeCode::PairsStep => crate::stdlib::table::iterate(&mut ctx),
+                    NativeCode::IPairsStep => crate::stdlib::table::ipairs_step(&mut ctx),
                     NativeCode::UnaryMath { name, eval } => crate::stdlib::math::unary(&mut ctx, name, eval),
                     _ => unreachable!(),
                 }?;
@@ -558,14 +558,14 @@ impl Vm {
                 self.finish(dest, count + 1)?;
             }
             ReturnTo::Registers { dest, count: wanted } => {
-                self.store_results(dest, wanted, start, count)?;
+                self.store_results(self.frame().base + dest as usize, wanted.map(usize::from), start, count)?;
             }
             // Each of these reads the result before it moves the stack from under it: `clear_from`
             // is at or below `start`, and the results go down to `base + 3`.
             ReturnTo::One(dest) => {
                 let first = first(self);
                 self.stack_truncate(clear_from);
-                self.set(dest, first);
+                self.set(self.frame().base + dest as usize, first);
             }
             ReturnTo::Discard => self.stack_truncate(clear_from),
             ReturnTo::Compare { invert, skip_if } => {
@@ -577,7 +577,8 @@ impl Vm {
             }
             ReturnTo::GenericFor { base, count: wanted } => {
                 let first = first(self);
-                self.store_results(base + 3, Some(wanted), start, count)?;
+                let base = self.frame().base + base as usize;
+                self.store_results(base + 3, Some(wanted as usize), start, count)?;
                 if first.is_nil() {
                     self.advance(1);
                 } else {
@@ -591,7 +592,8 @@ impl Vm {
             } => {
                 let result = first(self);
                 self.stack_truncate(clear_from);
-                self.concat(dest, left, next, result)?;
+                let base = self.frame().base;
+                self.concat(base + dest as usize, base + left as usize, base + next as usize, result)?;
             }
         }
         Ok(())
@@ -623,7 +625,11 @@ impl Vm {
         if len > old_len {
             self.stack.resize(len, Value::Nil);
         }
-        self.stack.copy_within(start..start + copied, dest);
+        match copied {
+            0 => {}
+            1 => self.stack[dest] = self.stack[start],
+            _ => self.stack.copy_within(start..start + copied, dest),
+        }
         // Resizing already nilled everything past the old length.
         let stale = len.min(old_len);
         if stale > dest + copied {
@@ -707,12 +713,6 @@ impl Vm {
         self.stack[index] = value;
     }
 
-    /// The executing coroutine's value stack. One arena access serves a whole instruction.
-    #[inline]
-    fn registers(&mut self) -> &mut Vec<Value> {
-        &mut self.stack
-    }
-
     /// Everything the loop reads for every instruction of one Lua frame, taken from the heap once
     /// when the frame is entered.
     fn load_window(&self) -> Window {
@@ -741,8 +741,8 @@ impl Vm {
             .pc = window.pc;
     }
 
-    /// Runs one Lua frame until it calls, returns, yields or fails.
-    fn run_lua_frame(&mut self) -> Result<(), Error> {
+    /// Run Lua frames until the outer loop must handle a continuation, native call or error.
+    fn run_lua_frames(&mut self) -> Result<(), Error> {
         let mut window = self.load_window();
         let result = self.execute(&mut window);
         // An operation that changed frames stored the counter itself; otherwise the frame is still
@@ -753,68 +753,8 @@ impl Vm {
         result
     }
 
-    /// A single-result numeric call or select can write directly into the caller. Keep the
-    /// ordinary frame whenever a limit, an open capture, or a collection could observe it.
-    fn intrinsic(&mut self, dest: usize, nargs: usize, function: FnRef) -> Option<usize> {
-        let co = self.heap.coroutines.get(self.current.into());
-        let caller = co.frames.last()?;
-        let fixed = caller.base + caller.registers;
-        if self.heap.limit.is_some()
-            || co.frames.len() >= self.max_frames
-            || self.heap.allocated >= self.heap.threshold
-            || self.stack.len() < fixed
-            || fixed + caller.slack > self.max_stack
-            || co.open.last().is_some_and(|&(index, _)| index >= dest)
-        {
-            return None;
-        }
-        let args = self.stack.get(dest + 1..dest + 1 + nargs)?;
-        let (value, steps) = if function.is_native() {
-            let (value, pushed) = match (self.heap.native(function).code, args.first()?) {
-                (NativeCode::UnaryMath { eval, .. }, Value::Number(x)) => (Value::Number(eval(*x)), 1),
-                (NativeCode::Select, Value::Number(x)) => {
-                    let count = crate::stdlib::base::select_suffix(*x, nargs);
-                    let value = args.get(nargs - count).copied().unwrap_or(Value::Nil);
-                    (value, 0)
-                }
-                (NativeCode::Select, Value::Str(s)) if self.heap.string(*s).units().next() == Some(u16::from(b'#')) => {
-                    (Value::Number((nargs - 1) as f64), 1)
-                }
-                _ => return None,
-            };
-            if dest + nargs + pushed + caller.slack + 1 > self.max_stack {
-                return None;
-            }
-            (value, 0)
-        } else {
-            let closure = self.heap.closure(function);
-            let proto = self.heap.protos.get(closure.proto.into());
-            // Leave room for both the Lua frame (including its arguments below localBase)
-            // and a nested select, regardless of which compiled branch is taken.
-            if proto.numeric_plans.is_empty()
-                || self.instruction_limit.is_some()
-                || co.frames.len() + 2 > self.max_frames
-                || dest + nargs + caller.slack + super::numeric::MAX_REGISTERS + 2 > self.max_stack
-            {
-                return None;
-            }
-            proto.numeric_result(args, self, closure)?
-        };
-        self.remaining = self.remaining.saturating_sub(steps as u64);
-        let co = self.heap.coroutines.get_mut(self.current.into());
-        self.heap.bytes -= (self.stack.len() - fixed) * size_of::<Value>();
-        self.stack.truncate(fixed);
-        self.stack[dest] = value;
-        self.stack[dest + 1..].fill(Value::Nil);
-        co.frames.last_mut().unwrap().top = fixed;
-        Some(fixed)
-    }
-
-    /// Runs instructions of one Lua frame until the frame changes or fails.
-    ///
-    /// The register base and program counter stay in `window`, with the prototype and register
-    /// stack borrowed across consecutive operations that can use them directly. Every operation that pushes or pops a frame
-    /// writes the counter back first; the error path writes it back once, in `run_lua_frame`.
+    /// Direct Lua calls and returns replace the active window. Slow operations
+    /// publish its program counter before transferring control to another frame.
     fn execute(&mut self, window: &mut Window) -> Result<(), Error> {
         macro_rules! rk {
             ($stack:expr, $constants:expr, $operand:expr) => {{
@@ -822,7 +762,7 @@ impl Vm {
                 if is_k(operand) {
                     $constants[index_k(operand) as usize]
                 } else {
-                    $stack[window.base + operand as usize]
+                    $stack[operand as u8 as usize]
                 }
             }};
         }
@@ -837,164 +777,14 @@ impl Vm {
             };
         }
 
-        'dispatch: loop {
+        loop {
             self.safe_point();
+            let Some(i) = super::threaded::batch(self, window)? else {
+                continue;
+            };
             let proto = self.heap.protos.get(window.proto.into());
             let constants = &proto.constants;
             let stack = &mut self.stack;
-            // These operations cannot allocate or change frames. Borrow their registers and
-            // bytecode once per sequence. Stress collection still runs before each instruction.
-            let i = loop {
-                self.remaining = self.remaining.saturating_sub(1);
-                let Some(&i) = proto.code.get(window.pc) else {
-                    return Err(Error::runtime("invalid bytecode program counter"));
-                };
-                window.pc += 1;
-                let opcode = op(i);
-                let ra = window.base + a(i) as usize;
-                match opcode {
-                    OP_MOVE => stack[ra] = stack[rb!(i)],
-                    OP_LOADK => stack[ra] = constants[bx(i) as usize],
-                    OP_LOADBOOL => {
-                        stack[ra] = Value::Bool(b(i) != 0);
-                        window.pc += usize::from(c(i) != 0);
-                    }
-                    OP_LOADNIL => stack[ra..=rb!(i)].fill(Value::Nil),
-                    OP_NOT => stack[ra] = Value::Bool(!stack[rb!(i)].truthy()),
-                    OP_TEST => window.pc += usize::from(stack[ra].truthy() == (c(i) == 0)),
-                    OP_TESTSET => {
-                        let value = stack[rb!(i)];
-                        if value.truthy() != (c(i) == 0) {
-                            stack[ra] = value;
-                        } else {
-                            window.pc += 1;
-                        }
-                    }
-                    OP_UNM => {
-                        let Some(Value::Number(n)) = stack.get(rb!(i)) else {
-                            break i;
-                        };
-                        stack[ra] = Value::Number(self.dialect.negate(*n));
-                    }
-                    OP_LEN => {
-                        let len = match stack[rb!(i)] {
-                            Value::Table(t) => self.heap.tables.get(t.into()).len(),
-                            Value::Str(s) => self.heap.strings.get(s.into()).len(),
-                            _ => break i,
-                        };
-                        stack[ra] = Value::Number(len as f64);
-                    }
-                    OP_ADD..=OP_POW => match (rk!(stack, constants, b(i)), rk!(stack, constants, c(i))) {
-                        (Value::Number(x), Value::Number(y)) => {
-                            stack[ra] = Value::Number(Self::raw_arithmetic(opcode, x, y))
-                        }
-                        _ => break i,
-                    },
-                    OP_GETGLOBAL | OP_GETTABLE | OP_SELF => {
-                        let (object, key) = if opcode == OP_GETGLOBAL {
-                            (Value::Table(window.env), constants[bx(i) as usize])
-                        } else {
-                            (stack[rb!(i)], rk!(stack, constants, c(i)))
-                        };
-                        let Value::Table(table) = object else { break i };
-                        let table = self.heap.tables.get(table.into());
-                        let value = match key {
-                            Value::Str(field) => table.field(field, &mut self.field_slots[field.index as usize % 1024]),
-                            _ => table.rawget(key),
-                        };
-                        if value.is_nil() && table.metatable().is_some() {
-                            break i;
-                        }
-                        if opcode == OP_SELF {
-                            stack[ra + 1] = object;
-                        }
-                        stack[ra] = value;
-                    }
-                    OP_SETTABLE => {
-                        let Value::Table(table) = stack[ra] else { break i };
-                        let key = rk!(stack, constants, b(i));
-                        let value = rk!(stack, constants, c(i));
-                        if value.is_nil() {
-                            break i;
-                        }
-                        let at = match key {
-                            Value::Str(s) => self.field_slots[s.index as usize % 1024],
-                            Value::Number(n) if n >= 1.0 => (n as usize) - 1,
-                            _ => break i,
-                        };
-                        if !self.heap.tables.get_mut(table.into()).replace_at(at, key, value) {
-                            break i;
-                        }
-                    }
-                    OP_GETUPVAL => {
-                        let closure = self.heap.closures.get(window.function.arena_handle());
-                        let reference = closure.upvalues[b(i) as usize];
-                        stack[ra] = match *self.heap.upvalues.get(reference.into()) {
-                            UpValue::Closed(value) => value,
-                            UpValue::Open(co, index) if co == window.co => stack[index],
-                            UpValue::Open(..) => break i,
-                        };
-                    }
-                    OP_EQ | OP_LT | OP_LE => match (rk!(stack, constants, b(i)), rk!(stack, constants, c(i))) {
-                        (Value::Number(x), Value::Number(y)) => {
-                            let yes = Self::compare_numbers(opcode, x, y);
-                            window.pc += usize::from(yes == (a(i) == 0));
-                        }
-                        (Value::Nil, other) | (other, Value::Nil) if opcode == OP_EQ => {
-                            window.pc += usize::from(other.is_nil() == (a(i) == 0));
-                        }
-                        (Value::Str(x), Value::Str(y)) if opcode == OP_EQ => {
-                            window.pc += usize::from((x == y) == (a(i) == 0));
-                        }
-                        _ => break i,
-                    },
-                    OP_FORPREP | OP_FORLOOP => {
-                        // One access for the loop's three control slots: the hottest instruction of any
-                        // counted loop reads the counter, the limit and the step together.
-                        let (iter, end, step) = (stack[ra], stack[ra + 1], stack[ra + 2]);
-                        let Value::Number(iter) = iter else {
-                            return Err(self.for_number_error(iter));
-                        };
-                        let Value::Number(step) = step else {
-                            return Err(self.for_number_error(step));
-                        };
-                        let mut jump = true;
-                        if opcode == OP_FORPREP {
-                            stack[ra] = Value::Number(iter - step);
-                        } else {
-                            let Value::Number(end) = end else {
-                                return Err(self.for_number_error(end));
-                            };
-                            let iter = iter + step;
-                            jump = if step > 0.0 { iter <= end } else { iter >= end };
-                            stack[ra] = Value::Number(iter);
-                            if jump {
-                                stack[ra + 3] = Value::Number(iter);
-                            } else {
-                                stack[ra..].fill(Value::Nil);
-                            }
-                        }
-                        if jump {
-                            let offset = sbx(i);
-                            if offset < 0 {
-                                checkpoint(&self.interrupt, self.instruction_limit, self.remaining)?;
-                            }
-                            window.pc = window.pc.wrapping_add_signed(offset as isize);
-                        }
-                    }
-                    OP_JMP => {
-                        let offset = sbx(i);
-                        if offset < 0 {
-                            checkpoint(&self.interrupt, self.instruction_limit, self.remaining)?;
-                        }
-                        window.pc = window.pc.wrapping_add_signed(offset as isize);
-                    }
-                    _ => break i,
-                }
-                if self.stress {
-                    continue 'dispatch;
-                }
-            };
             let opcode = op(i);
             let ra = window.base + a(i) as usize;
             match opcode {
@@ -1006,7 +796,7 @@ impl Vm {
                             UpValue::Open(co, index) => self.stack_value(co, index),
                             UpValue::Closed(value) => value,
                         };
-                        self.registers()[ra] = value;
+                        self.stack[ra] = value;
                     } else {
                         let value = self.get(ra);
                         match upvalue {
@@ -1021,16 +811,16 @@ impl Vm {
                     let (object, key) = if opcode == OP_GETGLOBAL {
                         (Value::Table(window.env), constants[bx(i) as usize])
                     } else {
-                        (stack[rb!(i)], rk!(stack, constants, c(i)))
+                        (stack[rb!(i)], rk!(stack[window.base..], constants, c(i)))
                     };
                     if opcode == OP_SELF {
-                        self.registers()[ra + 1] = object;
+                        self.stack[ra + 1] = object;
                     }
                     match self.find_index(object, key)? {
-                        Lookup::Value(value) => self.registers()[ra] = value,
+                        Lookup::Value(value) => self.stack[ra] = value,
                         Lookup::Call(fun) => {
                             self.store_pc(window);
-                            self.meta_call(fun, [object, key, Value::Nil], ReturnTo::One(ra))?;
+                            self.meta_call(fun, [object, key, Value::Nil], ReturnTo::One(a(i) as u8))?;
                             return Ok(());
                         }
                     }
@@ -1040,7 +830,11 @@ impl Vm {
                         let value = stack[ra];
                         (Value::Table(window.env), constants[bx(i) as usize], value)
                     } else {
-                        (stack[ra], rk!(stack, constants, b(i)), rk!(stack, constants, c(i)))
+                        (
+                            stack[ra],
+                            rk!(stack[window.base..], constants, b(i)),
+                            rk!(stack[window.base..], constants, c(i)),
+                        )
                     };
                     if let Some(fun) = self.find_newindex(object, key, value)? {
                         self.store_pc(window);
@@ -1050,10 +844,13 @@ impl Vm {
                 }
                 OP_NEWTABLE => {
                     let table = self.heap.new_table()?;
-                    self.registers()[ra] = Value::Table(table);
+                    self.stack[ra] = Value::Table(table);
                 }
                 OP_ADD..=OP_POW => {
-                    let (lhs, rhs) = (rk!(stack, constants, b(i)), rk!(stack, constants, c(i)));
+                    let (lhs, rhs) = (
+                        rk!(stack[window.base..], constants, b(i)),
+                        rk!(stack[window.base..], constants, c(i)),
+                    );
                     self.store_pc(window);
                     if self.arithmetic(opcode, lhs, rhs, ra)? == Flow::Frame {
                         return Ok(());
@@ -1066,11 +863,11 @@ impl Vm {
                     // and the missing `__unm` then raises "tried to call nil" as Kahlua does.
                     let value = self.stack.get(rb!(i)).copied().unwrap_or(Value::Nil);
                     if let Some(number) = self.raw_number(value) {
-                        self.registers()[ra] = Value::Number(self.dialect.negate(number));
+                        self.stack[ra] = Value::Number(self.dialect.negate(number));
                     } else {
                         self.store_pc(window);
                         let fun = self.meta(value, Name::Unm);
-                        self.meta_call(fun, [value, Value::Nil, Value::Nil], ReturnTo::One(ra))?;
+                        self.meta_call(fun, [value, Value::Nil, Value::Nil], ReturnTo::One(a(i) as u8))?;
                         return Ok(());
                     }
                 }
@@ -1081,7 +878,7 @@ impl Vm {
                         return Err(Error::runtime("__len not defined for operand"));
                     }
                     self.store_pc(window);
-                    self.meta_call(fun, [value, Value::Nil, Value::Nil], ReturnTo::One(ra))?;
+                    self.meta_call(fun, [value, Value::Nil, Value::Nil], ReturnTo::One(a(i) as u8))?;
                     return Ok(());
                 }
                 OP_CONCAT => {
@@ -1092,7 +889,10 @@ impl Vm {
                     }
                 }
                 OP_EQ | OP_LT | OP_LE => {
-                    let (lhs, rhs) = (rk!(stack, constants, b(i)), rk!(stack, constants, c(i)));
+                    let (lhs, rhs) = (
+                        rk!(stack[window.base..], constants, b(i)),
+                        rk!(stack[window.base..], constants, c(i)),
+                    );
                     let skip_if = a(i) == 0;
                     let decided = match self.raw_compare(opcode, lhs, rhs) {
                         Some(result) => result,
@@ -1114,25 +914,23 @@ impl Vm {
                     } else {
                         b(i) as usize - 1
                     };
-                    if opcode == OP_CALL && c(i) == 2 {
-                        if let Value::Function(function) = self.get(ra) {
-                            self.checkpoint()?;
-                            if let Some(top) = self.intrinsic(ra, nargs, function) {
-                                window.top = top;
-                                continue;
-                            }
-                        }
-                    }
                     let to = if opcode == OP_TAILCALL {
                         ReturnTo::Tail
                     } else {
                         ReturnTo::Registers {
-                            dest: ra,
-                            count: (c(i) as usize).checked_sub(1),
+                            dest: a(i) as u8,
+                            count: c(i).checked_sub(1).map(|n| n as u8),
                         }
                     };
+                    let fun = self.get(ra);
                     self.store_pc(window);
-                    self.start_call(self.get(ra), Args::Stack(ra + 1, nargs), to, CallStyle::Bytecode)?;
+                    self.start_call(fun, Args::Stack(ra + 1, nargs), to, CallStyle::Bytecode)?;
+                    if let Value::Function(function) = fun {
+                        if !function.is_native() {
+                            *window = self.load_window();
+                            continue;
+                        }
+                    }
                     return Ok(());
                 }
                 OP_RETURN => {
@@ -1142,7 +940,12 @@ impl Vm {
                         b(i) as usize - 1
                     };
                     self.store_pc(window);
+                    let to = self.active().frames.last().unwrap().return_to;
                     self.finish(ra, count)?;
+                    if matches!(to, ReturnTo::Registers { .. }) {
+                        *window = self.load_window();
+                        continue;
+                    }
                     return Ok(());
                 }
                 OP_TFORLOOP => {
@@ -1151,8 +954,8 @@ impl Vm {
                         self.get(ra),
                         Args::Stack(ra + 1, 2),
                         ReturnTo::GenericFor {
-                            base: ra,
-                            count: c(i) as usize,
+                            base: a(i) as u8,
+                            count: c(i) as u8,
                         },
                         CallStyle::Direct,
                     )?;
@@ -1165,7 +968,7 @@ impl Vm {
                         b(i) as usize
                     };
                     let block = if c(i) == 0 {
-                        let Some(&block) = self.heap.protos.get(window.proto.into()).code.get(window.pc) else {
+                        let Some(block) = self.heap.protos.get(window.proto.into()).code.word(window.pc) else {
                             return Err(Error::runtime("invalid bytecode program counter"));
                         };
                         window.pc += 1;
@@ -1191,7 +994,7 @@ impl Vm {
                     let count = self.heap.protos.get(child.into()).upvalues;
                     let mut upvalues = Vec::with_capacity(count);
                     for _ in 0..count {
-                        let Some(&binding) = self.heap.protos.get(window.proto.into()).code.get(window.pc) else {
+                        let Some(binding) = self.heap.protos.get(window.proto.into()).code.word(window.pc) else {
                             return Err(Error::runtime("invalid bytecode program counter"));
                         };
                         window.pc += 1;
@@ -1203,7 +1006,7 @@ impl Vm {
                         });
                     }
                     let closure = self.allocate_closure(child, window.env, upvalues.into_boxed_slice())?;
-                    self.registers()[ra] = Value::Function(closure);
+                    self.stack[ra] = Value::Function(closure);
                 }
                 OP_VARARG => {
                     let available = window.base - window.start;
@@ -1230,7 +1033,7 @@ impl Vm {
 
     /// What `OP_FORPREP` and `OP_FORLOOP` raise for a loop value that is not a number: `KahluaUtil.fromDouble`
     /// casts it to `Double` and reads it, so a nil is a null dereference and anything else a failed cast.
-    fn for_number_error(&self, value: Value) -> Error {
+    pub(super) fn for_number_error(&self, value: Value) -> Error {
         if value.is_nil() {
             crate::java::from_double_null()
         } else {

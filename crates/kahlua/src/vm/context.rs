@@ -156,8 +156,12 @@ impl Ctx<'_> {
     }
 
     pub fn new_native(&mut self, name: &str, func: super::NativeFn, upvalues: &[Value]) -> Result<FnRef, Error> {
+        self.new_code(name, NativeCode::Host(func), upvalues)
+    }
+
+    pub(crate) fn new_code(&mut self, name: &str, code: NativeCode, upvalues: &[Value]) -> Result<FnRef, Error> {
         self.vm.heap.new_native(NativeClosure {
-            code: NativeCode::Host(func),
+            code,
             name: name.into(),
             upvalues: upvalues.into(),
         })

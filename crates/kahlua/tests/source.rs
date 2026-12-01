@@ -336,3 +336,96 @@ fn a_numeric_call_respects_the_frame_needed_by_its_native_callee() {
     lua.set_call_limits(3, 1000);
     assert_eq!(lua.call(script, &[]).unwrap(), [Value::Number(4.0)]);
 }
+
+#[test]
+fn a_deep_coroutine_preserves_live_tables_across_yields_and_collections() {
+    let values = run(r#"
+        local function descend(n)
+            local record = { n }
+            local a, b, c, d, e, f, g = n, n, n, n, n, n, n
+            if n == 0 then
+                local captured = 40
+                local first = coroutine.yield(function() captured = captured + 1; return captured end)
+                local second = coroutine.yield(first + 1)
+                return first + second + captured
+            end
+            local total = descend(n - 1)
+            return total + a + b + c + d + e + f + g + record[1]
+        end
+        local co = coroutine.create(function() return descend(36) end)
+        local ok1, update = coroutine.resume(co)
+        collectgarbage()
+        local ready = update()
+        local ok2, echoed = coroutine.resume(co, 5)
+        collectgarbage()
+        local ok3, sum = coroutine.resume(co, 7)
+        return ok1, ready, ok2, echoed, ok3, sum
+    "#);
+    // The frames contribute 8*(1+...+36), the replies 5+7 and the updated upvalue 41.
+    assert_eq!(
+        values,
+        [
+            Value::Bool(true),
+            Value::Number(41.0),
+            Value::Bool(true),
+            Value::Number(6.0),
+            Value::Bool(true),
+            Value::Number(5381.0),
+        ]
+    );
+}
+
+#[test]
+fn a_frame_limit_rejects_pairs_before_consuming_its_next_entry() {
+    let mut lua = source_lua();
+    let take = lua
+        .load("local it = ...; for k, v in it do return k, v end", "take one pair")
+        .unwrap();
+    lua.pin(take);
+    let setup = lua.load("return table.pairs({11, 22})", "ordered pairs").unwrap();
+    let iterator = lua.call(setup, &[]).unwrap()[0];
+    lua.pin(iterator);
+
+    let limits = lua.call_limits();
+    lua.set_call_limits(1, limits.1);
+    assert_eq!(
+        lua.call(take, &[iterator]).unwrap_err().kind,
+        kahlua::ErrorKind::StackOverflow
+    );
+    lua.set_call_limits(limits.0, limits.1);
+    assert_eq!(lua.call(take, &[iterator]).unwrap(), [1.0, 11.0].map(Value::Number));
+    assert_eq!(lua.call(iterator, &[]).unwrap(), [2.0, 22.0].map(Value::Number));
+}
+
+#[test]
+fn numeric_temporaries_survive_reuse_across_a_counted_loop() {
+    let mut lua = source_lua();
+    let chunk = lua
+        .load(
+            r#"
+        local function accumulate(x)
+            local saved, total = x + 1, x + 2
+            for i = 1, 16 do total = total + i end
+            return saved * total
+        end
+        local x = ...
+        local result = accumulate(x)
+        return result
+    "#,
+            "live numeric temporary",
+        )
+        .unwrap();
+    lua.pin(chunk);
+    for x in [3.0, -3.0] {
+        let mut counts = Vec::new();
+        for limit in [None, Some(u64::MAX)] {
+            lua.set_instruction_limit(limit);
+            let before = lua.instructions();
+            let result = lua.call(chunk, &[Value::Number(x)]).unwrap();
+            // The loop adds 1 through 16, whose sum is 136.
+            assert_eq!(result, [Value::Number((x + 1.0) * (x + 2.0 + 136.0))]);
+            counts.push(lua.instructions() - before);
+        }
+        assert_eq!(counts[0], counts[1]);
+    }
+}

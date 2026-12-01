@@ -11,8 +11,8 @@ use crate::Value;
 const MAX_ARGS: usize = 4;
 const MAX_TEMPS: usize = 12;
 pub(super) const MAX_REGISTERS: usize = 32;
-const MAX_WORDS: usize = 64;
-const ANALYSIS_BUDGET: usize = 192;
+const MAX_WORDS: usize = 96;
+const ANALYSIS_BUDGET: usize = 384;
 
 #[derive(Clone, Copy)]
 enum Number {
@@ -69,16 +69,33 @@ enum Binding {
 }
 
 impl Binding {
-    fn native(self, vm: &Vm, closure: &LuaClosure, proto: &LoadedProto) -> Option<NativeCode> {
-        let held = match self {
-            Self::Global(i) => vm.heap.rawget(closure.env, proto.constants[i]),
-            Self::Upvalue(i) => match *vm.heap.upvalues.get(closure.upvalues[i].into()) {
+    fn native(
+        self,
+        held: &Bindings<'_>,
+        proto: &LoadedProto,
+        hint: &std::cell::Cell<usize>,
+        open: &impl Fn(crate::CoRef, usize) -> Option<Value>,
+    ) -> Option<NativeCode> {
+        let value = match self {
+            Self::Global(i) => {
+                let table = held.tables.get(held.closure.env.into());
+                match proto.constants[i] {
+                    Value::Str(key) => {
+                        let mut at = hint.get();
+                        let value = table.field(key, &mut at);
+                        hint.set(at);
+                        value
+                    }
+                    key => table.rawget(key),
+                }
+            }
+            Self::Upvalue(i) => match *held.upvalues.get(held.closure.upvalues[i].into()) {
                 UpValue::Closed(v) => v,
-                UpValue::Open(co, i) => vm.stack_value(co, i),
+                UpValue::Open(co, i) => open(co, i)?,
             },
         };
-        let Value::Function(f) = held else { return None };
-        f.is_native().then(|| vm.heap.native(f).code)
+        let Value::Function(f) = value else { return None };
+        f.is_native().then(|| held.natives.get(f.arena_handle()).code)
     }
 }
 
@@ -115,6 +132,63 @@ pub(super) struct NumericPlan {
     select: Option<Binding>,
     unary: Option<Binding>,
     nodes: Box<[Node]>,
+    select_slot: std::cell::Cell<usize>,
+    unary_slot: std::cell::Cell<usize>,
+    choice: Option<Choice>,
+}
+
+/// Two-argument selection needs only a comparison and the original arguments.
+struct Choice {
+    opcode: u32,
+    reversed: bool,
+    yes: (usize, usize),
+    no: (usize, usize),
+}
+
+impl Choice {
+    fn from_nodes(nodes: &[Node]) -> Option<Self> {
+        let Node::Compare {
+            opcode,
+            lhs: Number::Register(left),
+            rhs: Number::Register(right),
+            yes,
+            no,
+        } = *nodes.last()?
+        else {
+            return None;
+        };
+        let reversed = match (left, right) {
+            (0, 1) => false,
+            (1, 0) => true,
+            _ => return None,
+        };
+        let result = |at: usize| match nodes[at] {
+            Node::Return {
+                value: Slot::Number(Number::Register(r @ 0..=1)),
+                steps,
+            } => Some((r as usize, steps)),
+            _ => None,
+        };
+        Some(Self {
+            opcode,
+            reversed,
+            yes: result(yes)?,
+            no: result(no)?,
+        })
+    }
+
+    fn run(&self, args: &[Value]) -> Option<(Value, usize)> {
+        let [Value::Number(x), Value::Number(y), ..] = *args else {
+            return None;
+        };
+        let (x, y) = if self.reversed { (y, x) } else { (x, y) };
+        let (source, steps) = if Vm::compare_numbers(self.opcode, x, y) {
+            self.yes
+        } else {
+            self.no
+        };
+        Some((args[source], steps))
+    }
 }
 
 impl NumericPlan {
@@ -127,7 +201,6 @@ impl NumericPlan {
 struct State {
     registers: [Slot; MAX_REGISTERS],
     top: usize,
-    temps: usize,
     pc: usize,
     steps: usize,
 }
@@ -170,11 +243,20 @@ impl Builder<'_> {
         input: Number,
         tail: bool,
     ) -> Option<usize> {
-        if state.temps == MAX_TEMPS {
+        // A temporary stays live only while a Lua register still refers to it.
+        // Both operands of this node are read before its result is written.
+        state.registers[a] = Slot::Nil;
+        let mut used = 0u32;
+        for slot in &state.registers[..self.proto.max_stack_size as usize] {
+            if let Slot::Number(Number::Register(index)) = *slot {
+                used |= 1 << index;
+            }
+        }
+        let temp = (used >> MAX_ARGS).trailing_ones() as usize;
+        if temp >= MAX_TEMPS {
             return None;
         }
-        let dest = MAX_ARGS + state.temps;
-        state.temps += 1;
+        let dest = MAX_ARGS + temp;
         let result = Slot::Number(Number::Register(dest as u8));
         state.registers[a] = result;
         let next = if tail {
@@ -380,7 +462,6 @@ pub(super) fn compile(proto: &Proto) -> Box<[NumericPlan]> {
         let mut state = State {
             registers: [Slot::Nil; MAX_REGISTERS],
             top: registers,
-            temps: 0,
             pc: 0,
             steps: 0,
         };
@@ -398,6 +479,13 @@ pub(super) fn compile(proto: &Proto) -> Box<[NumericPlan]> {
                 arity,
                 select: builder.select,
                 unary: builder.unary,
+                choice: if arity == 2 {
+                    Choice::from_nodes(&builder.nodes)
+                } else {
+                    None
+                },
+                select_slot: Default::default(),
+                unary_slot: Default::default(),
                 nodes: builder.nodes.into_boxed_slice(),
             });
         }
@@ -405,23 +493,42 @@ pub(super) fn compile(proto: &Proto) -> Box<[NumericPlan]> {
     plans.into_boxed_slice()
 }
 
+pub(super) struct Bindings<'a> {
+    pub(super) closure: &'a LuaClosure,
+    pub(super) tables: &'a crate::heap::Arena<crate::Table>,
+    pub(super) natives: &'a crate::heap::Arena<super::NativeClosure>,
+    pub(super) upvalues: &'a crate::heap::Arena<UpValue>,
+}
+
 impl LoadedProto {
-    pub(super) fn numeric_result(&self, args: &[Value], vm: &Vm, closure: &LuaClosure) -> Option<(Value, usize)> {
+    pub(super) fn evaluate(
+        &self,
+        args: &[Value],
+        dialect: crate::Dialect,
+        held: Bindings<'_>,
+        open: impl Fn(crate::CoRef, usize) -> Option<Value>,
+    ) -> Option<(Value, usize)> {
         let arity = if self.vararg { args.len() } else { self.params };
         let plan = self.numeric_plans.iter().find(|p| p.arity == arity)?;
         if let Some(binding) = plan.select {
-            if !matches!(binding.native(vm, closure, self)?, NativeCode::Select) {
+            if !matches!(
+                binding.native(&held, self, &plan.select_slot, &open)?,
+                NativeCode::Select
+            ) {
                 return None;
             }
         }
         let unary = if let Some(binding) = plan.unary {
-            let NativeCode::UnaryMath { eval, .. } = binding.native(vm, closure, self)? else {
+            let NativeCode::UnaryMath { eval, .. } = binding.native(&held, self, &plan.unary_slot, &open)? else {
                 return None;
             };
             Some(eval)
         } else {
             None
         };
+        if let Some(choice) = &plan.choice {
+            return choice.run(args);
+        }
         let mut numbers = [0.0; MAX_ARGS + MAX_TEMPS];
         for (dst, &v) in numbers.iter_mut().zip(args.get(..arity)?) {
             let Value::Number(n) = v else { return None };
@@ -434,7 +541,7 @@ impl LoadedProto {
                     let input = input.read(&numbers);
                     numbers[dest] = match op {
                         Operation::Binary(opcode, rhs) => Vm::raw_arithmetic(opcode, input, rhs.read(&numbers)),
-                        Operation::Negate => vm.dialect.negate(input),
+                        Operation::Negate => dialect.negate(input),
                         Operation::UnaryMath => unary?(input),
                     };
                     node = &plan.nodes[next];

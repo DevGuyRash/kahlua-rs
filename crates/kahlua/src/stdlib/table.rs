@@ -201,28 +201,51 @@ fn pairs(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     };
     // KahluaTableIterator over the entries, as a native closure over a cursor.
     let cursor = ctx.heap().new_userdata(TableCursor::default())?;
-    let iterator = ctx.new_native(
+    let iterator = ctx.new_code(
         "table.pairs iterator",
-        iterate,
+        crate::vm::NativeCode::PairsStep,
         &[Value::Table(table), Value::Userdata(cursor)],
     )?;
     ctx.push(Value::Function(iterator))?;
     Ok(Ret::Values(1))
 }
 
-fn iterate(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+/// A raw integer iterator for profiles that provide native Lua 5.1 ipairs.
+pub fn raw_ipairs(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+    let table = ctx.arg(1);
+    if !matches!(table, Value::Table(_)) {
+        return Err(Error::runtime("Expected a table"));
+    }
+    let step = ctx.new_code("ipairs_iterator", crate::vm::NativeCode::IPairsStep, &[])?;
+    ctx.push(Value::Function(step))?;
+    ctx.push(table)?;
+    ctx.push(Value::Number(0.0))?;
+    Ok(Ret::Values(3))
+}
+
+pub(crate) fn ipairs_step(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+    let Value::Table(table) = ctx.arg(1) else {
+        return Err(Error::runtime("Expected a table"));
+    };
+    let index = match ctx.arg(2) {
+        Value::Number(index) => index,
+        other => {
+            return Err(Error::runtime(format!("Expected a number, got {}", other.type_name())));
+        }
+    };
+    let Some((key, value)) = ctx.heap().table(table).next_integer(index) else {
+        return Ok(Ret::Values(0));
+    };
+    ctx.push(key)?;
+    ctx.push(value)?;
+    Ok(Ret::Values(2))
+}
+
+pub(crate) fn iterate(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let (Value::Table(table), Value::Userdata(reference)) = (ctx.upvalue(0), ctx.upvalue(1)) else {
         unreachable!("table.pairs builds the iterator with a table and a cursor");
     };
-    let mut cursor = ctx
-        .heap()
-        .userdata::<TableCursor>(reference)
-        .cloned()
-        .expect("table.pairs builds the iterator with a cursor");
-    let pair = ctx.heap().table(table).next(&mut cursor);
-    *ctx.heap()
-        .userdata_mut::<TableCursor>(reference)
-        .expect("table.pairs builds the iterator with a cursor") = cursor;
+    let pair = ctx.heap().next_pair(table, reference);
     // An exhausted KahluaTableIterator returns no values at all.
     let Some((key, value)) = pair else {
         return Ok(Ret::Values(0));

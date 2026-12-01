@@ -166,6 +166,12 @@ pub(crate) struct Userdata {
     pub slots: Vec<Value>,
 }
 
+impl Userdata {
+    pub(crate) fn table_cursor(&mut self) -> &mut crate::TableCursor {
+        self.value.downcast_mut().expect("table.pairs owns its iterator cursor")
+    }
+}
+
 #[derive(Default)]
 pub struct Heap {
     pub(crate) strings: Arena<LuaStr>,
@@ -273,6 +279,12 @@ impl Heap {
 
     pub fn table(&self, reference: TableRef) -> &Table {
         self.tables.get(reference.into())
+    }
+
+    pub(crate) fn next_pair(&mut self, table: TableRef, cursor: UdRef) -> Option<(Value, Value)> {
+        self.tables
+            .get(table.into())
+            .next(self.userdata.get_mut(cursor.into()).table_cursor())
     }
 
     pub fn rawget(&self, table: TableRef, key: Value) -> Value {

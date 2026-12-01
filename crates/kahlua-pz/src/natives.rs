@@ -16,7 +16,7 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
     };
     // table.ipairs: `globals.pz.txt` has it, and the install's own stdlib.lua is `ipairs = table.ipairs`
     // where upstream's defines ipairs in Lua.
-    lua.register_in(table, "ipairs", "table.ipairs", ipairs)?;
+    lua.register_in(table, "ipairs", "table.ipairs", kahlua::stdlib::table::raw_ipairs)?;
 
     let Value::Table(string) = lua.get_global("string") else {
         return Err(Error::runtime("the string library is missing"));
@@ -27,43 +27,6 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
         lua.register_in(string, key, &format!("string.{key}"), function)?;
     }
     Ok(())
-}
-
-/// `table.ipairs(t)`: the iterator, the table and 0, as Lua 5.1's `ipairs` returns them.
-///
-/// `tables.pz.txt` fixes what it walks: `ipairs walk 1a,2b,3c`, `ipairs hole 1a 1` (it stops at the first
-/// nil), `ipairs empty 0`, and `ipairs through __index [] 0` — it reads the table raw, where the `ipairs`
-/// upstream defines in Lua reads `t[i]` and so goes through `__index`. `ipairs nil` fails with
-/// "Expected a table", the wording `table.pairs` uses for the same refusal.
-fn ipairs(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
-    let table = ctx.arg(1);
-    if !matches!(table, Value::Table(_)) {
-        return Err(Error::runtime("Expected a table"));
-    }
-    let step = ctx.new_native("ipairs_iterator", ipairs_step, &[])?;
-    ctx.push(Value::Function(step))?;
-    ctx.push(table)?;
-    ctx.push(Value::Number(0.0))?;
-    Ok(Ret::Values(3))
-}
-
-fn ipairs_step(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
-    let Value::Table(table) = ctx.arg(1) else {
-        return Err(Error::runtime("Expected a table"));
-    };
-    let index = match ctx.arg(2) {
-        Value::Number(index) => index + 1.0,
-        other => {
-            return Err(Error::runtime(format!("Expected a number, got {}", other.type_name())));
-        }
-    };
-    let value = ctx.heap().rawget(table, Value::Number(index));
-    if value.is_nil() {
-        return Ok(Ret::Values(0));
-    }
-    ctx.push(Value::Number(index))?;
-    ctx.push(value)?;
-    Ok(Ret::Values(2))
 }
 
 /// `string.trim(s)`: `strings.pz.txt` has `trim "  padded  "` as `padded` and `trim "\t x \n"` as `x`, so it

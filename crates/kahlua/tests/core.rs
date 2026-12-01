@@ -1604,3 +1604,84 @@ fn a_conditional_counts_a_forward_jump_only_on_the_path_that_takes_it() {
         assert_eq!(lua.instructions() - before, count);
     }
 }
+
+#[test]
+fn a_jump_can_enter_the_middle_of_a_move_sequence_across_dispatch_blocks() {
+    let mut code = vec![
+        abx(OP_LOADK, 0, 0),
+        abc(OP_LOADBOOL, 1, 0, 0),
+        abc(OP_TEST, 1, 0, 1),
+        abx(OP_LOADK, 0, 1),
+        abc(OP_LOADBOOL, 1, 1, 0),
+        abc(OP_TEST, 1, 0, 1),
+        asbx(OP_JMP, 0, 66),
+    ];
+    code.resize(73, abc(OP_MOVE, 0, 1, 0));
+    code.extend([abc(OP_MOVE, 2, 0, 0), abc(OP_MOVE, 3, 2, 0), returned(3, 1)]);
+    for limit in [None, Some(usize::MAX)] {
+        let mut lua = new_lua();
+        lua.set_memory_limit(limit);
+        let function = load(&mut lua, proto(code.clone(), vec![number(7.0), number(0.0)], 4, 0));
+        let before = lua.instructions();
+        assert_eq!(lua.call(function, &[]).unwrap(), [Value::Number(7.0)]);
+        // The executed PCs are 0, 1, 2, 4, 5, 6, 73, 74 and 75.
+        assert_eq!(lua.instructions() - before, 9);
+    }
+}
+
+#[test]
+fn a_fixed_result_call_clears_high_registers_written_on_a_different_path() {
+    let mut lua = new_lua();
+    let math = lua.get_global("math");
+    let sqrt = field(&mut lua, math, "sqrt");
+    let chunk = proto(
+        vec![
+            abx(OP_LOADK, 7, 0),
+            abx(OP_LOADK, 1, 1),
+            asbx(OP_JMP, 0, 1),
+            abc(OP_CALL, 0, 2, 2),
+            abc(OP_CALL, 0, 2, 2),
+            returned(0, 8),
+        ],
+        vec![number(99.0), number(16.0)],
+        8,
+        1,
+    );
+    let mut expected = [Value::Nil; 8];
+    expected[0] = Value::Number(4.0);
+    assert_eq!(eval(&mut lua, chunk, &[sqrt]), expected);
+}
+
+#[test]
+fn numeric_table_keys_that_share_a_position_hint_still_compare_exactly() {
+    let mut lua = new_lua();
+    let table = lua.create_table().unwrap();
+    lua.pin(Value::Table(table));
+    for (key, value) in [(1.0, 10.0), (1.25, 20.0), (4_294_967_297.0, 30.0)] {
+        lua.heap_mut()
+            .rawset(table, Value::Number(key), Value::Number(value))
+            .unwrap();
+    }
+    let lookup = load(
+        &mut lua,
+        proto(
+            vec![
+                abc(OP_GETTABLE, 2, 0, 1),
+                abc(OP_TEST, 2, 0, 256),
+                asbx(OP_JMP, 0, 1),
+                abx(OP_LOADK, 2, 0),
+                returned(2, 1),
+            ],
+            vec![number(-1.0)],
+            3,
+            2,
+        ),
+    );
+    lua.pin(lookup);
+    for (key, expected) in [(1.0, 10.0), (1.25, 20.0), (4_294_967_297.0, 30.0), (1.125, -1.0)] {
+        assert_eq!(
+            lua.call(lookup, &[Value::Table(table), Value::Number(key)]).unwrap(),
+            [Value::Number(expected)]
+        );
+    }
+}
