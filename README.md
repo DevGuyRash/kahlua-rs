@@ -46,10 +46,10 @@ On a real workload, a 54-scenario hermetic simulation written for Project Zomboi
 | Runtime | Fingerprints matching the game's Kahlua | One worker | Two workers |
 |---|---|---|---|
 | The game's Kahlua on HotSpot | 54 of 54 | 2438 s | 1398 s |
-| kahlua-rs | 53 of 54 | about 1700 s | 891 s |
-| LuaJIT 2.1 | 16 of 54 | 214 s | |
+| kahlua-rs | 53 of 54 | 871 s | 417 s |
+| LuaJIT 2.1 | 16 of 54 | 227 s | |
 
-The one difference is a scenario that leans on `sin`, `cos`, `exp` and `^`, where HotSpot's intrinsics and `StrictMath` can disagree in the last bit. LuaJIT orders a sort's equal elements differently and computes its math differently, so most of its fingerprints differ and three scenarios end differently. LuaJIT is still several times faster; closing that gap is the work in progress.
+The one difference is a scenario that leans on `sin`, `cos`, `exp` and `^`, where HotSpot's intrinsics and `StrictMath` can disagree in the last bit. LuaJIT orders a sort's equal elements differently and computes its math differently, so most of its fingerprints differ and three scenarios end differently. LuaJIT is still about four times faster; closing that gap is the work in progress.
 
 The port departs from Kahlua2 on purpose in a few places, each documented where it happens:
 
