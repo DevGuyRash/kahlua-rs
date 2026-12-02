@@ -62,7 +62,7 @@ pub const MAX_STACK: usize = 3000;
 ///   pcall`: the first error to leave a coroutine stopped the run, where the same probe's `*.kahlua2.txt`
 ///   records all nine of its cases.
 pub const DIALECT: Dialect = Dialect {
-    negation_of_zero_is_positive: true,
+    boxed_zero_is_positive: true,
     nil_key_ignored: true,
     tolerant_date_format: true,
     coroutine_error_halts: true,

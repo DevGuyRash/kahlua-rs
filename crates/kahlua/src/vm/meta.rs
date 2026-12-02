@@ -221,7 +221,10 @@ impl Vm {
     /// metamethod.
     pub(super) fn arithmetic(&mut self, opcode: u32, lhs: Value, rhs: Value, dest: usize) -> Result<Flow, Error> {
         if let (Some(x), Some(y)) = (self.raw_number(lhs), self.raw_number(rhs)) {
-            self.set(dest, Value::Number(Self::raw_arithmetic(opcode, x, y)));
+            self.set(
+                dest,
+                Value::Number(self.dialect.boxed(Self::raw_arithmetic(opcode, x, y))),
+            );
             return Ok(Flow::Same);
         }
         let name = ARITHMETIC[(opcode - OP_ADD) as usize];

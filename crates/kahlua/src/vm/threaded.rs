@@ -65,6 +65,8 @@ pub(super) struct Context<'a> {
     co: CoRef,
     base: usize,
     dialect: Dialect,
+    /// What an arithmetic result is boxed with (`Dialect::zero_addend`): one addition, with no branch.
+    zero: f64,
     bool_metatable: bool,
     userdata: &'a mut Arena<crate::heap::Userdata>,
     natives: &'a mut Arena<super::NativeClosure>,
@@ -136,6 +138,7 @@ pub(super) fn batch(vm: &mut Vm, window: &mut Window) -> Result<Option<u32>, Err
         co: window.co,
         base: window.base,
         dialect: vm.dialect,
+        zero: vm.dialect.zero_addend(),
         bool_metatable: vm.metatables[crate::ValueType::Boolean as usize].is_some(),
         userdata: &mut vm.heap.userdata,
         natives: &mut vm.heap.natives,
@@ -270,7 +273,9 @@ impl Context<'_> {
         if function.is_native() {
             let (value, push) = match (self.natives.get(function.arena_handle()).code, *args.first()?) {
                 (super::NativeCode::ToString, v @ Value::Str(_)) => (v, 1),
-                (super::NativeCode::UnaryMath { eval, .. }, Value::Number(n)) => (Value::Number(eval(n)), 1),
+                (super::NativeCode::UnaryMath { eval, .. }, Value::Number(n)) => {
+                    (Value::Number(self.dialect.boxed(eval(n))), 1)
+                }
                 (super::NativeCode::Select, Value::Number(i)) if ONE => {
                     let count = crate::stdlib::base::select_suffix(i, nargs);
                     (args.get(nargs - count).copied().unwrap_or(Value::Nil), 0)
@@ -484,10 +489,12 @@ fn perform<const OPCODE: u32>(
             let (Value::Number(x), Value::Number(y)) = (regs[inst.b as usize], regs[inst.c as usize]) else {
                 return Err(slow);
             };
-            regs[ra] = Value::Number(Vm::raw_arithmetic(OP_ADD + OPCODE - ADD_RR, x, y));
+            regs[ra] = Value::Number(Vm::raw_arithmetic(OP_ADD + OPCODE - ADD_RR, x, y) + cx.zero);
         }
         OP_ADD..=OP_POW => match (operand(b(i)), operand(c(i))) {
-            (Value::Number(x), Value::Number(y)) => regs[ra] = Value::Number(Vm::raw_arithmetic(OPCODE, x, y)),
+            (Value::Number(x), Value::Number(y)) => {
+                regs[ra] = Value::Number(Vm::raw_arithmetic(OPCODE, x, y) + cx.zero);
+            }
             _ => return Err(slow),
         },
         FIELD | OP_GETGLOBAL | OP_GETTABLE | OP_SELF => {

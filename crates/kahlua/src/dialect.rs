@@ -11,11 +11,13 @@ use crate::Lua;
 /// exactly what differs.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Dialect {
-    /// Negating zero answers positive zero, so `1 / -0` is `inf` rather than `-inf`.
+    /// Every number the VM computes is boxed through Kahlua's `KahluaUtil.toDouble`, which in the game's Kahlua
+    /// goes through `BoxedStaticValues`, whose cache answers `-0.0` with its cached `0.0`. So arithmetic
+    /// results, unary minus, the math library's results and `tonumber`'s are never `-0` there; a constant the
+    /// compiler folded, and a value a function only passes along, keep their sign.
     ///
-    /// Upstream answers negative zero, as Java's `-0.0` does. A compiler that folds `-0.0` in a constant
-    /// still folds it, so a literal `-0.0` and a negated variable need not be the same number.
-    pub negation_of_zero_is_positive: bool,
+    /// Upstream boxes with `Double.valueOf`, which keeps `-0.0`.
+    pub boxed_zero_is_positive: bool,
     /// A write with a nil key is ignored, and `rawset` answers the table.
     ///
     /// Upstream refuses it: Kahlua's own table throws for a nil key, and this port raises
@@ -49,13 +51,22 @@ pub struct Dialect {
 }
 
 impl Dialect {
-    /// Unary minus, as the state's dialect answers it: a dialect whose negation of zero is positive
-    /// (`Dialect::negation_of_zero_is_positive`) answers `0.0` where Java answers `-0.0`.
+    /// A number as the state's dialect boxes it: a dialect that boxes zero as positive
+    /// (`Dialect::boxed_zero_is_positive`) answers `0.0` where Java computed `-0.0`.
+    pub(crate) fn boxed(self, number: f64) -> f64 {
+        number + self.zero_addend()
+    }
+
+    /// What `boxed` adds: `0.0` turns `-0.0` into `0.0` and changes no other number, while `-0.0` changes
+    /// none at all, so boxing is one addition either way. A quiet NaN keeps its payload through it, and every
+    /// NaN arithmetic makes is quiet.
+    pub(crate) fn zero_addend(self) -> f64 {
+        if self.boxed_zero_is_positive { 0.0 } else { -0.0 }
+    }
+
+    /// Unary minus, as the state's dialect boxes its result.
     pub(crate) fn negate(self, number: f64) -> f64 {
-        if self.negation_of_zero_is_positive && number == 0.0 {
-            return 0.0;
-        }
-        -number
+        self.boxed(-number)
     }
 }
 
@@ -84,7 +95,7 @@ mod tests {
         assert_eq!(
             Dialect::default(),
             Dialect {
-                negation_of_zero_is_positive: false,
+                boxed_zero_is_positive: false,
                 nil_key_ignored: false,
                 tolerant_date_format: false,
                 coroutine_error_halts: false,

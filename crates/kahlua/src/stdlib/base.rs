@@ -101,8 +101,12 @@ pub(crate) fn tostring(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 fn tonumber(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     require_count(ctx, 1)?;
     let arg = ctx.arg(1);
-    let value = if ctx.nargs() == 1 {
-        ctx.opt_number(1)
+    // A number comes back as it went in; a string's number is boxed through `KahluaUtil.toDouble`.
+    let dialect = ctx.vm.dialect;
+    let value = if let (1, Value::Number(n)) = (ctx.nargs(), arg) {
+        Some(n)
+    } else if ctx.nargs() == 1 {
+        ctx.opt_number(1).map(|n| dialect.boxed(n))
     } else {
         let text = match arg {
             Value::Str(s) => Some(s),
@@ -122,7 +126,7 @@ fn tonumber(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         // A nil got past the cast, as a Java null does, and `KahluaUtil.tonumber` is where it fails.
         let text = text.ok_or_else(|| java::tonumber_null(radix))?;
         let units: Vec<u16> = ctx.heap().string(text).units().collect();
-        kahlua_java::tonumber(&units, radix as u32)
+        kahlua_java::tonumber(&units, radix as u32).map(|n| dialect.boxed(n))
     };
     result(ctx, value.map_or(Value::Nil, Value::Number))
 }

@@ -207,6 +207,8 @@ struct State {
 
 struct Builder<'a> {
     proto: &'a Proto,
+    /// What literal arithmetic folds to here is what the VM would compute at run time, boxed as it boxes it.
+    dialect: crate::Dialect,
     arity: usize,
     select: Option<Binding>,
     unary: Option<Binding>,
@@ -366,7 +368,7 @@ impl Builder<'_> {
                     let lhs = self.operand(&state, b as u32)?.number()?;
                     let rhs = self.operand(&state, c as u32)?.number()?;
                     if let (Number::Literal(x), Number::Literal(y)) = (lhs, rhs) {
-                        state.registers[a] = Slot::literal(Vm::raw_arithmetic(opcode, x, y));
+                        state.registers[a] = Slot::literal(self.dialect.boxed(Vm::raw_arithmetic(opcode, x, y)));
                     } else {
                         return self.calculation(state, depth, a, Operation::Binary(opcode, rhs), lhs, false);
                     }
@@ -434,7 +436,7 @@ impl Builder<'_> {
     }
 }
 
-pub(super) fn compile(proto: &Proto) -> Box<[NumericPlan]> {
+pub(super) fn compile(proto: &Proto, dialect: crate::Dialect) -> Box<[NumericPlan]> {
     let registers = proto.max_stack_size as usize;
     let params = proto.num_params as usize;
     if registers > MAX_REGISTERS
@@ -452,6 +454,7 @@ pub(super) fn compile(proto: &Proto) -> Box<[NumericPlan]> {
     for arity in params..=largest {
         let mut builder = Builder {
             proto,
+            dialect,
             arity,
             nodes: Vec::new(),
             fuel: ANALYSIS_BUDGET,
@@ -540,9 +543,11 @@ impl LoadedProto {
                 Node::Calculate { op, input, dest, next } => {
                     let input = input.read(&numbers);
                     numbers[dest] = match op {
-                        Operation::Binary(opcode, rhs) => Vm::raw_arithmetic(opcode, input, rhs.read(&numbers)),
+                        Operation::Binary(opcode, rhs) => {
+                            dialect.boxed(Vm::raw_arithmetic(opcode, input, rhs.read(&numbers)))
+                        }
                         Operation::Negate => dialect.negate(input),
-                        Operation::UnaryMath => unary?(input),
+                        Operation::UnaryMath => dialect.boxed(unary?(input)),
                     };
                     node = &plan.nodes[next];
                 }

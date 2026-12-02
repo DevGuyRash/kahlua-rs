@@ -53,7 +53,7 @@ impl Vm {
                 code: super::decode::Program::load(current, &constants, self.heap.limit.is_some()),
                 constants,
                 numeric_plans: if self.heap.limit.is_none() {
-                    super::numeric::compile(current)
+                    super::numeric::compile(current, self.dialect)
                 } else {
                     Box::default()
                 },

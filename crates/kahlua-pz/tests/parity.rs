@@ -199,6 +199,7 @@ probes! {
     pairssnapshot => "pairssnapshot";
     patterns => "patterns";
     random => "random";
+    signedzero => "signedzero";
     sort => "sort";
     strings => "strings";
     tableorder => "tableorder";

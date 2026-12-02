@@ -1,0 +1,24 @@
+multiply	+0
+divide	+0
+subtract	+0
+negate	+0
+modulo	+0
+power	+0
+add	+0
+string times	+0
+folded constant	-0
+passed by select	-0
+passed by a vararg	-0
+tonumber of a number	-0
+tonumber of a string	+0	+0
+modf	+0
+ceil	+0
+floor of the constant	+0
+fmod	+0
+sqrt	+0
+sin	+0
+abs	+0
+ldexp	+0
+frexp	+0
+key	-0	folded key
+tostring	0	0

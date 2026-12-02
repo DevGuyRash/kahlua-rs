@@ -66,14 +66,17 @@ fn two(ctx: &mut Ctx<'_>, name: &str) -> Result<(f64, f64), Error> {
     Ok((ctx.check_number(1, name)?, ctx.check_number(2, name)?))
 }
 
+/// A result as `MathLib` hands it back, boxed through `KahluaUtil.toDouble` (`Dialect::boxed`).
 fn number(ctx: &mut Ctx<'_>, value: f64) -> Result<Ret, Error> {
+    let value = ctx.vm.dialect.boxed(value);
     ctx.push(Value::Number(value))?;
     Ok(Ret::Values(1))
 }
 
 fn pair(ctx: &mut Ctx<'_>, first: f64, second: f64) -> Result<Ret, Error> {
-    ctx.push(Value::Number(first))?;
-    ctx.push(Value::Number(second))?;
+    let dialect = ctx.vm.dialect;
+    ctx.push(Value::Number(dialect.boxed(first)))?;
+    ctx.push(Value::Number(dialect.boxed(second)))?;
     Ok(Ret::Values(2))
 }
 
