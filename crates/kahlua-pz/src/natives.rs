@@ -94,8 +94,9 @@ fn split(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     }
     let last = ctx.heap().intern_units(&units[start..])?;
     ctx.heap().rawset(parts, Value::Number(index), Value::Str(last))?;
-    // Java's split with a limit of zero drops the empty parts at the end.
-    while index >= 1.0 {
+    // Java's split answers the whole string when the separator never matched, before it drops anything, so
+    // `""` is one empty part. Otherwise, with its limit of zero, it drops the empty parts at the end.
+    while index > 1.0 || (index == 1.0 && start > 0) {
         match ctx.heap().rawget(parts, Value::Number(index)) {
             Value::Str(text) if ctx.heap().string(text).is_empty() => {
                 ctx.heap().rawset(parts, Value::Number(index), Value::Nil)?;

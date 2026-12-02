@@ -114,12 +114,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ),
     (
         "strings",
-        "split empty\t",
-        "core: Java's `String.split` answers the whole string when the separator never matches, so the game's \
-         split of \"\" is one empty part; this port drops it with the empty parts at the end",
-    ),
-    (
-        "strings",
         "split pattern chars\t",
         "by design: the game's separator is a Java regular expression, and this port takes it as the literal \
          text it almost always is in a mod (crates/kahlua-pz/src/natives.rs, `split`)",
