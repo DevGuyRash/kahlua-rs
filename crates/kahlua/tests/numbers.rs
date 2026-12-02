@@ -195,16 +195,14 @@ fn message(lua: &mut Lua, source: &str) -> String {
 #[test]
 fn random_objects_are_java_randoms() {
     let mut lua = new_lua();
-    // the first three nextDouble values of new Random(42), from the JDK
+    // seed(0) seeds with Double.hashCode(0.0) = 0, and new Random(0).nextDouble() is 0.730967787376657: the
+    // JVM's own answer in tests/parity/expected/random.kahlua2.txt, and the published generator worked by hand.
     assert_eq!(
         eval(
             &mut lua,
             "(function() local r = newrandom() r:seed(0) return r:random() end)()"
         ),
-        eval(
-            &mut lua,
-            "(function() local r = newrandom() r:seed(0) return r:random() end)()"
-        )
+        "0.730967787376657"
     );
     assert_eq!(eval(&mut lua, "type(newrandom())"), "userdata");
     assert_eq!(eval(&mut lua, "getmetatable(newrandom()) ~= nil"), "true");
@@ -233,10 +231,10 @@ fn random_objects_are_java_randoms() {
 #[test]
 fn seeding_matches_the_jvm() {
     let mut lua = new_lua();
-    // Double.valueOf(1.0).hashCode() is 0x3ff00000 = 1072693248, and new Random(1072693248).nextInt(1000)
-    // walks the same 48-bit generator kahlua-java's vectors pin.
-    let mut expected = kahlua_java::Random::new(i64::from(kahlua_java::double_hash_code(1.0)));
-    let wanted: Vec<i32> = (0..5).map(|_| 1 + expected.next_int_bound(1000).unwrap()).collect();
+    // Double.valueOf(1.0).hashCode() is 0x3ff00000 = 1072693248, and five draws of 1 + new
+    // Random(1072693248).nextInt(1000), worked out from java.util.Random's published generator (the seed
+    // scrambled with 0x5DEECE66D, then seed * 0x5DEECE66D + 0xB over 48 bits, nextInt's rejection loop), are:
+    let wanted = [497, 269, 886, 320, 44];
     let source = "
         math.randomseed(1)
         local out = {}
