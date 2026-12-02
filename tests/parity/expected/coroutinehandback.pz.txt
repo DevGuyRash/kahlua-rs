@@ -1,0 +1,10 @@
+arithmetic	false	string,string	dead
+index nil	false	string,string	dead
+call nil	false	string,string	dead
+concat table	false	string,string	dead
+comparator	false	string,string	dead
+deep arithmetic	false	string,string	dead
+pcall resume	boolean,boolean,string,string
+pcall wrap	false
+nested	boolean,boolean,string,string	dead
+after the failures	still running

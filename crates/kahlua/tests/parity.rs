@@ -135,6 +135,7 @@ macro_rules! probes {
 
 probes! {
     coroutineerrors => "coroutineerrors";
+    coroutinehandback => "coroutinehandback";
     coroutines => "coroutines";
     decoration => "decoration";
     environment => "environment";

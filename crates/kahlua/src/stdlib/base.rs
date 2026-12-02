@@ -168,6 +168,7 @@ fn error(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         return Ok(Ret::Values(0));
     }
     let mut error = Error::raised(ctx.arg(1));
+    error.by_error = true;
     // BaseLib.java:282–289 treats the second argument as a trace prefix, even when it is a number.
     if let Some(prefix) = ctx.vm.raw_string(ctx.arg(2))? {
         error.trace_prefix = Some(ctx.heap().string(prefix).units().collect());

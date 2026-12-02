@@ -103,14 +103,8 @@ const KNOWN: &[(&str, &str, &str)] = &[
     (
         "decoration",
         "coroutine body\t",
-        "core: an error inside a coroutine started from a pcall: the game answers false with the message, \
-         while this port halts the run with Kahlua's \"coroutine changed in pcall\" assertion, which the game \
-         raises only in the `coroutineerrors` case",
-    ),
-    (
-        "decoration",
-        "loaded chunk\t",
-        "core: not reached, since the halt above ends the run",
+        "core: the game ends a message with the name of the function it came from (` in create`), part of the \
+         decoration this port does not reproduce; the failure itself is handed back by the resume in both",
     ),
     (
         "strings",
@@ -189,6 +183,7 @@ macro_rules! probes {
 
 probes! {
     coroutineerrors => "coroutineerrors";
+    coroutinehandback => "coroutinehandback";
     coroutines => "coroutines";
     decoration => "decoration";
     environment => "environment";

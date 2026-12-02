@@ -48,6 +48,10 @@ pub struct Error {
     pub traceback: String,
     pub value: Value,
     pub(crate) trace_prefix: Option<Box<[u16]>>,
+    /// Raised by the `error` function, directly or through `assert`, which calls it. A Kahlua that stops the
+    /// program when such an error leaves a coroutine (`Dialect::coroutine_error_halts`) tells it apart from
+    /// a failure the VM or any other native raised.
+    pub(crate) by_error: bool,
 }
 
 impl Error {
@@ -76,6 +80,7 @@ impl Error {
             traceback: String::new(),
             value: Value::Nil,
             trace_prefix: None,
+            by_error: false,
         }
     }
 }

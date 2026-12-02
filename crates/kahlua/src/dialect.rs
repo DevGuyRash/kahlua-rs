@@ -27,12 +27,15 @@ pub struct Dialect {
     /// Upstream reads two characters to look for `*t` whatever the length, and so fails on a shorter format
     /// with the JVM's own index error.
     pub tolerant_date_format: bool,
-    /// An error leaving a coroutine that was resumed inside a protected call stops the program, with
-    /// "Internal Kahlua error - coroutine changed in pcall", instead of being handed back by the resume.
+    /// An error raised by `error` (or by `assert`, which calls it) that leaves a coroutine resumed inside a
+    /// protected call stops the program, with "Internal Kahlua error - coroutine changed in pcall", instead
+    /// of being handed back by the resume.
     ///
-    /// Upstream hands it back: `coroutine.resume` answers `false` and the message. A Kahlua whose `pcall`
-    /// finds its own coroutine bookkeeping changed under it raises that assertion instead, and nothing
-    /// catches it ([`crate::ErrorKind::Halted`]).
+    /// Upstream hands it back: `coroutine.resume` answers `false` and the message. In the game's Kahlua such
+    /// an error reaches the `pcall` below it with the coroutine still switched, so `pcall` finds its own
+    /// bookkeeping changed and raises that assertion, which nothing catches ([`crate::ErrorKind::Halted`]).
+    /// An error the VM raises (arithmetic, indexing, a call of nil) or any other native raises is handed back
+    /// as upstream hands it back: run against the game's jar, twenty cases split exactly that way.
     pub coroutine_error_halts: bool,
 }
 

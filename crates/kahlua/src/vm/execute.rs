@@ -384,11 +384,11 @@ impl Vm {
                     }
                     if self.active().frames.is_empty() {
                         // A dialect whose pcall finds its coroutine bookkeeping changed under it stops the
-                        // program here rather than handing the error back to the resumer
-                        // (`Dialect::coroutine_error_halts`). The assertion lives in `pcall`, and every run
-                        // has such a boundary at its root: Kahlua's own runner calls a script through
-                        // `thread.pcall`, which is what `Lua::call` is, so the error has one to pass.
-                        if self.dialect.coroutine_error_halts && error.kind != ErrorKind::Halted {
+                        // program here rather than handing the error back to the resumer, for an error that
+                        // `error` raised (`Dialect::coroutine_error_halts`). The assertion lives in `pcall`,
+                        // and every run has such a boundary at its root: Kahlua's own runner calls a script
+                        // through `thread.pcall`, which is what `Lua::call` is, so the error has one to pass.
+                        if self.dialect.coroutine_error_halts && error.by_error && error.kind != ErrorKind::Halted {
                             error = Error::of(ErrorKind::Halted, COROUTINE_CHANGED);
                         }
                         if error.kind == ErrorKind::Halted {
