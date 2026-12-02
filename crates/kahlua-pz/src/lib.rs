@@ -2,9 +2,9 @@
 //!
 //! [`profile`] builds the environment the game's own Kahlua has: the native libraries, the `stdlib.lua` the
 //! install carries (read from the install at run time, never copied here), the natives the game adds, and the
-//! call limits it raised. Every difference from upstream Kahlua2 is reproduced from behaviour recorded in the
-//! game's own Kahlua by the probes under `tests/parity`, through
-//! `tools/reference/regenerate-parity-expected.sh`; nothing is copied or decompiled from the game.
+//! call limits it raised. Every difference from upstream Kahlua2 is found by reading the game's own classes with
+//! `javap` and pinned by behaviour recorded in the game's own Kahlua by the probes under `tests/parity`, through
+//! `tools/reference/regenerate-parity-expected.sh`; none of the game's code is copied.
 //!
 //! What a host adds for itself is in [`host`]: a seeded `ZombRand` and `getTimestampMs`. They are not part of
 //! the profile, because the game installs them from Java and so a Kahlua built from the install has neither.

@@ -1,7 +1,8 @@
 //! The natives the game's Kahlua has and upstream's does not.
 //!
-//! Every one is reproduced from what `tests/parity/*.lua` recorded in the game's own Kahlua
-//! (`tests/parity/expected/*.pz.txt`); none is copied or decompiled from the game. The comment on each one
+//! Every one is pinned by what `tests/parity/*.lua` recorded in the game's own Kahlua
+//! (`tests/parity/expected/*.pz.txt`), where reading the game's classes with `javap` did not already settle it;
+//! none of the game's code is copied. The comment on each one
 //! names the recorded lines that fix its behaviour, and `tests/parity/expected/globals.pz.txt` is what says
 //! which names exist at all: beyond upstream the game has `table.ipairs`, `string.trim`, `string.split`,
 //! `string.contains` and `string.sort`, and it lacks `math.random`, `math.randomseed`, `serialize`,

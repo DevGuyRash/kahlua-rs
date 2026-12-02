@@ -2,7 +2,7 @@
 
 kahlua-rs is an unofficial Rust port of Kahlua2 (Kristofer Karlsson's Lua 5.1 virtual machine for Java, MIT). It runs the same programs with the same results as Kahlua2, and it adds what a Rust embedding can do better: a real tracing garbage collector, deterministic iteration and math, memory and instruction limits, Send states for one-interpreter-per-thread use, and no `unsafe`.
 
-This document is the contract every part of the port is built against. Where it says "as Kahlua", the upstream Java source (`krka/kahlua2`, MIT) is the specification. Where Project Zomboid's modified Kahlua differs from upstream, the difference lives only in `kahlua-pz` and is reproduced from observed behaviour; nothing from the game's own code is copied.
+This document is the contract every part of the port is built against. Where it says "as Kahlua", the upstream Java source (`krka/kahlua2`, MIT) is the specification. Where Project Zomboid's modified Kahlua differs from upstream, `kahlua-pz` turns the difference on: its own natives, and the `Dialect` fields it sets in the core. Each difference is found by reading the game's own classes with `javap` and confirmed against the game's own output, recorded by the parity probes; nothing from the game's own code is copied.
 
 ## Crates
 
