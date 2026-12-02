@@ -90,6 +90,12 @@ const KNOWN: &[(&str, &str, &str)] = &[
          snapshot of the keys is what the game suite checks",
     ),
     (
+        "tostring",
+        "__tostring function\t",
+        "core: Java's cast message names the class that implements a native, `se.krka.kahlua.stdlib.BaseLib` for \
+         `print`; this port names every native `se.krka.kahlua.vm.JavaFunction`",
+    ),
+    (
         "math",
         "exp one\t",
         "by design: HotSpot computes `Math.exp` with a platform intrinsic, and this port uses fdlibm so that \
@@ -161,6 +167,7 @@ probes! {
     signedzero => "signedzero";
     sort => "sort";
     strings => "strings";
+    tostring => "tostring";
     tableorder => "tableorder";
     tables => "tables";
 }

@@ -1,0 +1,29 @@
+empty	true	string	table 0xID{  }
+one field	true	string	table 0xID{ a=1 }
+array	true	string	table 0xID{ 1=10, 2=20 }
+mixed	true	string	table 0xID{ x=y, 1=10, 2=20 }
+nested table	true	string	table 0xID{ inner=table 0xID }
+table key	true	string	table 0xID{ table 0xID=1 }
+boolean and string	true	string	table 0xID{ flag=true, name=text }
+function value	true	string	table 0xID{ f=function 0xID }
+closure value	true	string	table 0xID{ f=closure 0xID }
+named by Type	true	string	ISButton 0xID{ Type=ISButton, x=1 }
+Type not a string	true	string	table 0xID{ Type=7 }
+Type through __index	true	string	ISPanel 0xID{ width=3 }
+nested named	true	string	table 0xID{ child=ISLabel 0xID }
+method named tostring	true	string	from the method
+tostring field not a function	true	string	table 0xID{ tostring=text }
+__tostring string	true	string	text
+__tostring whole number	true	string	3.0
+__tostring fraction	true	string	0.5
+__tostring big number	true	string	1.0E10
+__tostring nan	true	string	NaN
+__tostring nil	true	string	null
+__tostring boolean	true	string	true
+__tostring table	true	string	table 0xID
+__tostring closure	true	string	function returning:50
+__tostring function	true	string	print
+number	true	string	3
+string	true	string	plain
+closure	true	string	closure 0xID
+function	true	string	function 0xID

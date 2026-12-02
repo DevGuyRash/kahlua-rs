@@ -212,6 +212,8 @@ pub struct Heap {
     pub(crate) nil_key_ignored: bool,
     /// `Dialect::metatable_reads`, kept here because a table is read here.
     pub(crate) metatable_reads: bool,
+    /// `Dialect::typed_table_names`, kept here because a table is turned into text here.
+    pub(crate) typed_table_names: bool,
 }
 
 macro_rules! arena_alloc {
@@ -335,6 +337,20 @@ impl Heap {
         Err(Error::runtime("loop in gettable"))
     }
 
+    /// The name a table gives itself in text: its `Type` field when that is a string and the dialect names
+    /// tables so (`Dialect::typed_table_names`, the game's `KahluaTableImpl.toString`, which reads it with
+    /// `rawget`), else "table".
+    pub(crate) fn table_name(&self, table: TableRef) -> String {
+        if self.typed_table_names {
+            if let Some(key) = self.find_string("Type") {
+                if let Ok(Value::Str(name)) = self.get(table, Value::Str(key)) {
+                    return self.string(name).to_utf8_lossy();
+                }
+            }
+        }
+        "table".to_owned()
+    }
+
     /// `#table` as Kahlua answers it: `KahluaUtil.len(table, 0, 2 * size)`, the border search over the
     /// table's reads, which in a dialect whose reads fall back to the metatable reach its entries too.
     pub(crate) fn length(&self, table: TableRef) -> Result<usize, Error> {
@@ -403,7 +419,7 @@ impl Heap {
             // `KahluaArray` does not override `toString`, so it prints as Java's `Object.toString`;
             // `KahluaTableImpl` prints "table 0x" and its identity hash in decimal.
             Value::Table(t) if self.table(t).is_array() => format!("se.krka.kahlua.vm.KahluaArray@{:x}", t.index),
-            Value::Table(t) => format!("table 0x{}", t.index),
+            Value::Table(t) => format!("{} 0x{}", self.table_name(t), t.index),
             Value::Function(f) if f.is_native() => self.native(f).name().to_owned(),
             Value::Function(f) => {
                 let proto = self.protos.get(self.closure(f).proto.into());

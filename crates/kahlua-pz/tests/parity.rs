@@ -113,6 +113,13 @@ const KNOWN: &[(&str, &str, &str)] = &[
          text it almost always is in a mod (crates/kahlua-pz/src/natives.rs, `split`)",
     ),
     (
+        "tostring",
+        "__tostring closure\t",
+        "core: the game's compiler names a function after the function it is handed to (`returning:50`, as its \
+         traces say `at create:1`), and Java writes a closure by that name; this port's compiler names it by its \
+         chunk",
+    ),
+    (
         "math",
         "exp one\t",
         "by design: HotSpot computes `Math.exp` with a platform intrinsic and this port uses fdlibm, so that \
@@ -202,6 +209,7 @@ probes! {
     signedzero => "signedzero";
     sort => "sort";
     strings => "strings";
+    tostring => "tostring";
     tableorder => "tableorder";
     tables => "tables";
 }

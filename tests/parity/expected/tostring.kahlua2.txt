@@ -1,0 +1,29 @@
+empty	true	string	table 0xID
+one field	true	string	table 0xID
+array	true	string	table 0xID
+mixed	true	string	table 0xID
+nested table	true	string	table 0xID
+table key	true	string	table 0xID
+boolean and string	true	string	table 0xID
+function value	true	string	table 0xID
+closure value	true	string	table 0xID
+named by Type	true	string	table 0xID
+Type not a string	true	string	table 0xID
+Type through __index	true	string	table 0xID
+nested named	true	string	table 0xID
+method named tostring	true	string	table 0xID
+tostring field not a function	true	string	table 0xID
+__tostring string	true	string	text
+__tostring whole number	false	string	class java.lang.Double cannot be cast to class java.lang.String (java.lang.Double and java.lang.String are in module java.base of loader 'bootstrap')
+__tostring fraction	false	string	class java.lang.Double cannot be cast to class java.lang.String (java.lang.Double and java.lang.String are in module java.base of loader 'bootstrap')
+__tostring big number	false	string	class java.lang.Double cannot be cast to class java.lang.String (java.lang.Double and java.lang.String are in module java.base of loader 'bootstrap')
+__tostring nan	false	string	class java.lang.Double cannot be cast to class java.lang.String (java.lang.Double and java.lang.String are in module java.base of loader 'bootstrap')
+__tostring nil	true	nil	nil
+__tostring boolean	false	string	class java.lang.Boolean cannot be cast to class java.lang.String (java.lang.Boolean and java.lang.String are in module java.base of loader 'bootstrap')
+__tostring table	false	string	class se.krka.kahlua.j2se.KahluaTableImpl cannot be cast to class java.lang.String (se.krka.kahlua.j2se.KahluaTableImpl is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+__tostring closure	false	string	class se.krka.kahlua.vm.LuaClosure cannot be cast to class java.lang.String (se.krka.kahlua.vm.LuaClosure is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+__tostring function	false	string	class se.krka.kahlua.stdlib.BaseLib cannot be cast to class java.lang.String (se.krka.kahlua.stdlib.BaseLib is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+number	true	string	3
+string	true	string	plain
+closure	true	string	closure 0xID
+function	true	string	function 0xID

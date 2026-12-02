@@ -212,6 +212,7 @@ impl Ctx<'_> {
                 format!("{kind} 0x{index}")
             }
             Value::Nil | Value::Bool(_) => self.vm.heap.java_string(value, true),
+            _ if self.vm.dialect.tostring_writes_entries => return self.tostring_with_entries(value),
             _ => {
                 let fun = self.vm.meta(value, Name::ToString)?;
                 if !fun.is_nil() {
@@ -225,6 +226,83 @@ impl Ctx<'_> {
             }
         };
         self.heap().intern(&fallback).map(Value::Str)
+    }
+
+    /// `tostring` of a table, userdata or thread as the game's `KahluaUtil.tostring` answers it
+    /// (`Dialect::tostring_writes_entries`): a table's own `tostring` function, then `__tostring`, each result
+    /// converted as `String.valueOf` converts it; else, for a table, its name and identity and its entries.
+    fn tostring_with_entries(&mut self, value: Value) -> Result<Value, Error> {
+        if let Value::Table(_) = value {
+            let key = Value::Str(self.heap().intern("tostring")?);
+            let method = self.index(value, key)?;
+            if let Value::Function(_) = method {
+                let result = self.call_meta(method, [value, Value::Nil, Value::Nil])?;
+                return self.java_text(result);
+            }
+        }
+        let fun = self.vm.meta(value, Name::ToString)?;
+        if !fun.is_nil() {
+            let result = self.call_meta(fun, [value, Value::Nil, Value::Nil])?;
+            return self.java_text(result);
+        }
+        let Value::Table(table) = value else {
+            let text = self.vm.heap.java_string(value, true);
+            return self.heap().intern(&text).map(Value::Str);
+        };
+        // The keys as the game's iterator takes them, each value read as it is reached. A name lookup can run
+        // Lua, so the keys are held in a userdata on this call's stack while the text is written.
+        let keys: Vec<Value> = self.heap().table(table).entries().map(|(key, _)| key).collect();
+        let holder = self.heap().new_userdata(())?;
+        self.heap().set_userdata_slots(holder, keys)?;
+        self.push(Value::Userdata(holder))?;
+        let mut text: Vec<u16> = self.table_text(table)?.encode_utf16().collect();
+        text.extend("{ ".encode_utf16());
+        for at in 0..self.heap().userdata_slots(holder).len() {
+            if at > 0 {
+                text.extend(", ".encode_utf16());
+            }
+            let key = self.heap().userdata_slots(holder)[at];
+            let entry = self.heap().rawget(table, key);
+            self.entry_text(&mut text, key)?;
+            text.push(u16::from(b'='));
+            self.entry_text(&mut text, entry)?;
+        }
+        text.extend(" }".encode_utf16());
+        self.heap().intern_units(&text).map(Value::Str)
+    }
+
+    /// A key or value in a table's entries: a table as its name and identity, anything else as `tostring`.
+    fn entry_text(&mut self, text: &mut Vec<u16>, value: Value) -> Result<(), Error> {
+        if let Value::Table(table) = value {
+            text.extend(self.table_text(table)?.encode_utf16());
+            return Ok(());
+        }
+        let Value::Str(string) = self.tostring_value(value)? else {
+            unreachable!("tostring of anything but a table is a string here");
+        };
+        text.extend(self.vm.heap.string(string).units());
+        Ok(())
+    }
+
+    /// `KahluaUtil.tableToString`: a table's name, its `Type` read as the VM reads a field (`__index` and all)
+    /// when that is a string, else "table", then its identity.
+    fn table_text(&mut self, table: TableRef) -> Result<String, Error> {
+        let key = Value::Str(self.heap().intern("Type")?);
+        let name = match self.index(Value::Table(table), key)? {
+            Value::Str(name) => self.vm.heap.string(name).to_utf8_lossy(),
+            _ => "table".to_owned(),
+        };
+        Ok(format!("{name} 0x{}", table.index))
+    }
+
+    /// What `String.valueOf` makes of a value a `tostring` method returned: a string as itself, nil as "null",
+    /// a number as `Double.toString` writes it, anything else as Java writes it.
+    fn java_text(&mut self, value: Value) -> Result<Value, Error> {
+        if let Value::Str(_) = value {
+            return Ok(value);
+        }
+        let text = self.vm.heap.java_string(value, false);
+        self.heap().intern(&text).map(Value::Str)
     }
 
     /// Fails with [`crate::ErrorKind::Interrupt`] once the host has raised the interrupt flag. The interpreter

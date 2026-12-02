@@ -48,6 +48,14 @@ pub struct Dialect {
     /// game's `KahluaTableImpl.iterator`. A key deleted during the loop still comes, with a nil value, a key
     /// added is never reached, and a table empty at the call yields nothing. Upstream walks the live table.
     pub pairs_snapshot: bool,
+    /// A table turned into text names itself by its `Type` field when that is a string: the game's
+    /// `KahluaTableImpl.toString`, so a class instance reads "ISButton 0x…" in a message. Upstream says "table".
+    pub typed_table_names: bool,
+    /// `tostring` calls a table's own `tostring` field when it is a function, converts what that or a
+    /// `__tostring` returns as Java's `String.valueOf` does (`3` is "3.0", nil is "null"), and writes any other
+    /// table as its name and identity followed by its entries, "{ k=v, k=v }": the game's `KahluaUtil.tostring`.
+    /// Upstream casts a `__tostring` result to a string and writes a table as its name and identity.
+    pub tostring_writes_entries: bool,
 }
 
 impl Dialect {
@@ -83,6 +91,7 @@ impl Lua {
         // is read, so it carries those behaviours itself rather than reaching back for the whole set.
         self.vm.heap.nil_key_ignored = dialect.nil_key_ignored;
         self.vm.heap.metatable_reads = dialect.metatable_reads;
+        self.vm.heap.typed_table_names = dialect.typed_table_names;
     }
 }
 
@@ -101,6 +110,8 @@ mod tests {
                 coroutine_error_halts: false,
                 metatable_reads: false,
                 pairs_snapshot: false,
+                typed_table_names: false,
+                tostring_writes_entries: false,
             }
         );
         assert_eq!(Lua::new_bare().dialect(), Dialect::default());
