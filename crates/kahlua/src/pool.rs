@@ -1,7 +1,7 @@
 //! N workers running one script, each in a state of its own.
 //!
 //! Nothing is shared between workers but `claim(name)`, which is true for the first worker to ask
-//! for a name. Each worker runs on [`crate::run_on_large_stack`], keeps its own output, and reports
+//! for a name. Each worker runs on a thread of its own with [`crate::LARGE_STACK`] bytes of stack, keeps its own output, and reports
 //! how it ended: a Lua error, a limit, or a panic turned into that worker's own
 //! [`crate::ErrorKind::Panic`] error rather than an abort.
 
@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{Error, ErrorKind, Lua, run_on_large_stack, runner};
+use crate::{Error, ErrorKind, LARGE_STACK, Lua, runner};
 
 /// The chunk every worker runs.
 pub struct Script<'a> {
@@ -76,9 +76,13 @@ where
             .map(|index| {
                 let (claims, on_line) = (claims.clone(), on_line.clone());
                 let (state, setup) = (&state, &setup);
-                scope.spawn(move || {
-                    run_on_large_stack(move || worker(index, state, setup, script, args, claims, on_line))
-                })
+                // Each worker is one thread with the stack a VM needs (`LARGE_STACK`).
+                std::thread::Builder::new()
+                    .stack_size(LARGE_STACK)
+                    .spawn_scoped(scope, move || {
+                        worker(index, state, setup, script, args, claims, on_line)
+                    })
+                    .expect("a thread for the worker")
             })
             .collect();
         // A worker catches its own panic, so a thread that ends in one did so outside the worker.
