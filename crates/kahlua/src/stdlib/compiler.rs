@@ -34,8 +34,16 @@ fn loadstring(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         }
     };
     let name = match ctx.arg(2) {
-        Value::Str(s) if ctx.nargs() >= 2 => Some(ctx.heap().string(s).to_utf8_lossy()),
-        _ => None,
+        _ if ctx.nargs() < 2 => None,
+        Value::Str(s) => Some(ctx.heap().string(s).to_utf8_lossy()),
+        Value::Nil => None,
+        // `(String) callFrame.get(1)`: the same ClassCastException, caught into the second result, so a name of
+        // the wrong type refuses the chunk rather than compiling it anonymously.
+        value => {
+            let message = ctx.vm.cast_error(value, crate::java::class::STRING);
+            let message = message.message.unwrap_or_default();
+            return failed(ctx, &message);
+        }
     };
     let compiled = match &name {
         Some(name) => kahlua_compiler::compile_units(&source, name),
