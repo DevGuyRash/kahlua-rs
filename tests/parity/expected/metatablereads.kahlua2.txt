@@ -11,4 +11,7 @@ self miss	true
 self rawget	true
 self write	true
 two-cycle	true
+chain of 101	true	nil
+os.time through the metatable	false	string
+bytecodeloader through the metatable	false	string
 done

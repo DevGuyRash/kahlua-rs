@@ -103,6 +103,15 @@ impl Vm {
         }
     }
 
+    /// `table[name]` as Kahlua's own `KahluaTable.rawget` reads it (`Heap::get`): through the metatable where the
+    /// dialect reads through it. A name never interned is a key no table holds.
+    pub(crate) fn named_get(&self, table: TableRef, name: &str) -> Result<Value, Error> {
+        match self.heap.find_string(name) {
+            Some(name) => self.heap.get(table, Value::Str(name)),
+            None => Ok(Value::Nil),
+        }
+    }
+
     pub(crate) fn named_rawget(&self, table: TableRef, name: &str) -> Value {
         self.heap
             .find_string(name)

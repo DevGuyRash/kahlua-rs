@@ -358,14 +358,14 @@ fn bytecodeloader(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let env = ctx.globals();
     // `BaseLib.bytecodeloader` reads `package.classpath` without checking either, so an environment with no
     // `package` table fails at the `rawget` and one without a `classpath` at `classpath.length()`.
-    let package = match ctx.vm.named_rawget(env, "package") {
+    let package = match ctx.vm.named_get(env, "package")? {
         Value::Table(package) => package,
         Value::Nil => {
             return Err(java::invoke(java::TABLE_RAWGET, java::Null::Slot(java::METHOD_TABLE)));
         }
         value => return Err(ctx.vm.cast_error(value, class::KAHLUA_TABLE)),
     };
-    let classpath = match ctx.vm.named_rawget(package, "classpath") {
+    let classpath = match ctx.vm.named_get(package, "classpath")? {
         Value::Str(path) => ctx.heap().string(path).to_utf8_lossy(),
         Value::Nil => {
             return Err(java::invoke(

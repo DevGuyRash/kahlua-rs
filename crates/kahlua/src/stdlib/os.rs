@@ -298,7 +298,7 @@ fn table_from_date(ctx: &mut Ctx<'_>, time: &Civil) -> Result<TableRef, Error> {
 
 /// `KahluaUtil.fromDouble`, which casts to `Double` and reads it: a missing field is a null.
 fn number_field(ctx: &Ctx<'_>, table: TableRef, name: &str, default: Option<i32>) -> Result<i32, Error> {
-    match (ctx.vm.named_rawget(table, name), default) {
+    match (ctx.vm.named_get(table, name)?, default) {
         (Value::Number(number), _) => Ok(number as i32),
         (Value::Nil, Some(default)) => Ok(default),
         (Value::Nil, None) => Err(java::from_double_null()),

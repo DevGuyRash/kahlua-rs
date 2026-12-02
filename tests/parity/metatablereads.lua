@@ -73,4 +73,18 @@ setmetatable(q, p)
 print("two-cycle", (pcall(function()
 	return p.x
 end)))
+local long = { entry = 1 }
+for _ = 1, 101 do
+	long = setmetatable({}, long)
+end
+print("chain of 101", pcall(rawget, long, "entry"))
+local clock = setmetatable({}, { year = 2020, month = 3, day = 2, hour = 12, min = 0, sec = 0 })
+print("os.time through the metatable", result(pcall(os.time, clock)))
+local saved_package = package
+package = nil
+setmetatable(_G, { package = { classpath = "" } })
+local found, loaded = pcall(bytecodeloader, "missing")
+setmetatable(_G, nil)
+package = saved_package
+print("bytecodeloader through the metatable", found, type(loaded))
 print("done")

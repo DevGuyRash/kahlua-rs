@@ -10,10 +10,6 @@ use crate::{
 
 pub const OUT_OF_MEMORY: &str = "not enough memory";
 
-/// How far `Heap::get` follows a chain of metatables before it calls the chain endless: the game recurses
-/// until its Java stack overflows, which only a cycle reaches.
-const METATABLE_CHAIN: usize = 100;
-
 pub(crate) fn out_of_memory() -> Error {
     Error::of(ErrorKind::Memory, OUT_OF_MEMORY)
 }
@@ -318,23 +314,31 @@ impl Heap {
     ///
     /// In a dialect whose reads fall back to the metatable (`Dialect::metatable_reads`, the game's
     /// `KahluaTableImpl.rawget`), a key the table lacks is read from its metatable the same way, and so on up
-    /// the chain. A chain that never ends (a table that is its own metatable, or two that are each other's)
-    /// overflows the game's Java stack, which a pcall catches; here it raises "loop in gettable". Elsewhere,
-    /// and for a `KahluaArray`, it is the table's own entry.
+    /// the chain, however long. A chain that never ends (a table that is its own metatable, or two that are
+    /// each other's) overflows the game's Java stack, which a pcall catches; here, found by Brent's cycle
+    /// detection, it raises "loop in gettable". Elsewhere, and for a `KahluaArray`, it is the table's own entry.
     pub(crate) fn get(&self, table: TableRef, key: Value) -> Result<Value, Error> {
-        let mut current = table;
-        for _ in 0..METATABLE_CHAIN {
+        let (mut current, mut marker) = (table, table);
+        let (mut steps, mut power) = (0usize, 1usize);
+        loop {
             let held = self.table(current);
             let value = held.rawget(key);
             if !value.is_nil() || !self.metatable_reads || key.is_nil() || held.is_array() {
                 return Ok(value);
             }
-            match held.metatable() {
-                Some(next) => current = next,
-                None => return Ok(Value::Nil),
+            let Some(next) = held.metatable() else {
+                return Ok(Value::Nil);
+            };
+            // Brent: the marker waits at the last power-of-two step; reaching it again closes a cycle.
+            if next == marker {
+                return Err(Error::runtime("loop in gettable"));
             }
+            steps += 1;
+            if steps == power {
+                (marker, steps, power) = (next, 0, power * 2);
+            }
+            current = next;
         }
-        Err(Error::runtime("loop in gettable"))
     }
 
     /// The name a table gives itself in text: its `Type` field when that is a string and the dialect names
