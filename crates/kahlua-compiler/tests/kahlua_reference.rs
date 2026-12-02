@@ -114,16 +114,12 @@ fn every_chunk_matches_the_listing_kahlua_itself_produces() {
                 .is_ok_and(|e| e.path().extension().is_some_and(|x| x == "txt"))
         })
         .count();
-    if listings == 0 {
-        // The listings come from a JVM run, which needs a free slot on this machine. Without them the rest of
-        // the suite still judges the compiler: tests/luac.rs against luac5.1 and tests/listings.rs against
-        // listings checked by hand.
-        println!(
-            "no reference listings in {}; run tests/oracle/generate.sh",
-            dir.display()
-        );
-        return;
-    }
+    // The listings are committed: a test that finds none has compared nothing, so it fails.
+    assert!(
+        listings > 0,
+        "no reference listings in {}; run tests/oracle/generate.sh",
+        dir.display()
+    );
 
     let mut checked = 0;
     for (label, path) in corpus() {

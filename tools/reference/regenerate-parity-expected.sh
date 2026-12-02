@@ -46,15 +46,21 @@ run() {
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 stopped=0
+failed=0
 
 generate() {
 	local name=$1 classpath=$2 suffix=$3 directory=$4 release=$5
 	mkdir -p "$work/$name"
-	if ! run "$javac" --release "$release" -nowarn -proc:none -cp "$classpath" -d "$work/$name" "$runner"; then
+	local probe script out code
+	run "$javac" --release "$release" -nowarn -proc:none -cp "$classpath" -d "$work/$name" "$runner"
+	code=$?
+	if [ $code -eq 75 ]; then
+		echo "$name: the machine guard stopped the compile; keeping every recording that was there" >&2
+		return 75
+	elif [ $code -ne 0 ]; then
 		echo "$name: the reference runner did not compile against $classpath" >&2
 		return 1
 	fi
-	local probe script out code
 	for probe in "${probes[@]}"; do
 		script=$root/tests/parity/$probe.lua
 		if [ ! -f "$script" ]; then
@@ -71,6 +77,15 @@ generate() {
 			stopped=75
 			continue
 		fi
+		# A finished reference run exits 0, or 1 after printing REFERENCE ERROR for a probe that raised an error.
+		# Anything else (no JVM, a killed or crashed run, nothing printed) is no recording: keep the old one.
+		if [ ! -s "$out.new" ] || { [ $code -ne 0 ] && { [ $code -ne 1 ] || ! grep -q '^REFERENCE ERROR ' "$out.new"; }; }; then
+			echo "$name $probe: the run failed (exit $code); keeping what was there" >&2
+			sed 's/^/    /' "$out.err" >&2
+			rm -f "$out.new" "$out.err"
+			failed=1
+			continue
+		fi
 		if [ -s "$out.err" ]; then
 			echo "$name $probe: wrote to stderr:" >&2
 			sed 's/^/    /' "$out.err" >&2
@@ -85,11 +100,24 @@ if [ -z "${UPSTREAM_CP:-}${GAME_DIR:-}" ]; then
 	echo "set UPSTREAM_CP and/or GAME_DIR: nothing to generate" >&2
 	exit 2
 fi
+# Whether a reference's generation stopped on the guard (75: keep going, report it at the end) or failed.
+settle() {
+	case $1 in
+	0) ;;
+	75) stopped=75 ;;
+	*) exit 1 ;;
+	esac
+}
 if [ -n "${UPSTREAM_CP:-}" ]; then
-	generate upstream "$UPSTREAM_CP" kahlua2 "$root" "${UPSTREAM_RELEASE:-11}" || exit 1
+	generate upstream "$UPSTREAM_CP" kahlua2 "$root" "${UPSTREAM_RELEASE:-11}"
+	settle $?
 fi
 if [ -n "${GAME_DIR:-}" ]; then
 	# The game's Kahlua reads its own stdlib from the working directory, so the run is made in the install.
-	generate game "$GAME_DIR/projectzomboid.jar" pz "$GAME_DIR" "${GAME_RELEASE:-25}" || exit 1
+	generate game "$GAME_DIR/projectzomboid.jar" pz "$GAME_DIR" "${GAME_RELEASE:-25}"
+	settle $?
+fi
+if [ $failed -ne 0 ]; then
+	exit 1
 fi
 exit $stopped
