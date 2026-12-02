@@ -981,9 +981,17 @@ fn append_digits(buffer: &mut Vec<u16>, value: f64, base: i32, print_zero: bool,
             return Err(Error::runtime(OUT_OF_MEMORY));
         }
         let next = (value / base_value).floor();
-        // A value that is not finite leaves upstream appending zeros for ever.
-        let digit = (value - next * base_value) as i64;
-        buffer.push(u16::from(DIGITS[digit.clamp(0, 15) as usize]));
+        // `digits[(int) (value - newValue * base)]`: Java's cast saturates as `as i32` does, and floating error
+        // in a large value can leave the remainder outside the table, where Java's array index throws and Lua
+        // catches it. A value that is not finite leaves upstream appending zeros for ever.
+        let digit = (value - next * base_value) as i32;
+        let Some(&unit) = usize::try_from(digit).ok().and_then(|at| DIGITS.get(at)) else {
+            return Err(Error::runtime(format!(
+                "Index {digit} out of bounds for length {}",
+                DIGITS.len()
+            )));
+        };
+        buffer.push(u16::from(unit));
         value = next;
         min_digits -= 1;
     }
