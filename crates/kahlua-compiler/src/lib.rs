@@ -103,8 +103,15 @@ pub fn globals(proto: &Proto) -> Globals {
     let mut found = Globals::default();
     let mut pending = vec![proto];
     while let Some(proto) = pending.pop() {
-        for &instruction in &proto.code {
+        let mut code = proto.code.iter().copied();
+        while let Some(instruction) = code.next() {
             let opcode = opcode::op(instruction);
+            // A SETLIST whose C is 0 keeps its batch number in the next word, which is data: decoded as an
+            // instruction, a batch number such as 517 reads as a GETGLOBAL.
+            if opcode == opcode::OP_SETLIST && opcode::c(instruction) == 0 {
+                code.next();
+                continue;
+            }
             if opcode != opcode::OP_GETGLOBAL && opcode != opcode::OP_SETGLOBAL {
                 continue;
             }

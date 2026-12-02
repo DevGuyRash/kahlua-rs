@@ -104,3 +104,27 @@ fn every_nested_function_is_searched() {
     assert_eq!(reads, ["deepest"]);
     assert_eq!(writes, ["deep"]);
 }
+
+/// A constructor of 26,000 constants flushes in batches of fifty, and from batch 512 on the batch number no
+/// longer fits SETLIST's C field: C is 0 and the number is the next word, data rather than an instruction.
+/// `luac5.1 -l` lists this chunk with no GETGLOBAL or SETGLOBAL at all. Batches 517 and 519 are words whose
+/// opcode field reads as GETGLOBAL (517 & 63 = 5) and SETGLOBAL (519 & 63 = 7) with constant 0 (517 >> 14),
+/// which the local string makes `"fixture"`, so a scanner that decoded the data words as instructions would
+/// name a global the chunk never touches.
+#[test]
+fn the_word_after_a_long_setlist_is_data_and_names_no_global() {
+    use kahlua_compiler::opcode::{OP_GETGLOBAL, OP_SETGLOBAL, OP_SETLIST, c, op};
+    let chunk = format!("local s = \"fixture\" local t = {{{}}}", vec!["0"; 26_000].join(","));
+    let proto = compile(&chunk, "@probe").expect("the constructor compiles");
+    let data: Vec<u32> = proto
+        .code
+        .windows(2)
+        .filter(|pair| op(pair[0]) == OP_SETLIST && c(pair[0]) == 0)
+        .map(|pair| pair[1])
+        .collect();
+    assert!(data.contains(&517) && op(517) == OP_GETGLOBAL, "{data:?}");
+    assert!(data.contains(&519) && op(519) == OP_SETGLOBAL, "{data:?}");
+    let (reads, writes) = names(&chunk);
+    assert!(reads.is_empty(), "{reads:?}");
+    assert!(writes.is_empty(), "{writes:?}");
+}
