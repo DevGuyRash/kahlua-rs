@@ -53,3 +53,27 @@ show("number", 3)
 show("string", "plain")
 show("closure", function() end)
 show("function", print)
+
+-- A name lookup that runs Lua: one that adds an entry, which the game lists since it takes the keys after the
+-- name, and one that removes the entry it is the key of while memory is reclaimed, whose value the game had
+-- already read.
+local adds = setmetatable({}, { __index = function(self, key)
+	if key == "Type" then
+		self.visible = 7
+		return "Named"
+	end
+end })
+show("a name lookup adds an entry", adds)
+local holder = {}
+local removing = setmetatable({}, { __index = function(self, field)
+	if field == "Type" then
+		holder[self] = nil
+		local keep = {}
+		for i = 1, 4000 do
+			keep[i] = string.rep("x", 300) .. i
+		end
+		return "Key"
+	end
+end })
+holder[removing] = { Type = "Before" }
+show("a key's name lookup removes its entry", holder)

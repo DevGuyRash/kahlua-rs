@@ -249,13 +249,28 @@ impl Ctx<'_> {
             let text = self.vm.heap.java_string(value, true);
             return self.heap().intern(&text).map(Value::Str);
         };
-        // The keys as the game's iterator takes them, each value read as it is reached. A name lookup can run
-        // Lua, so the keys are held in a userdata on this call's stack while the text is written.
+        // The name first and the keys after it, as `KahluaUtil.tostring` calls `tableToString` before it takes
+        // the table's iterator: a name lookup that runs Lua can add an entry, and the game lists it.
+        let mut text: Vec<u16> = self.table_text(table)?.encode_utf16().collect();
         let keys: Vec<Value> = self.heap().table(table).entries().map(|(key, _)| key).collect();
+        // What is anchored on the stack while the entries are written comes off again, whatever happens, so
+        // a caller of `Ctx::tostring` finds its own result area as it left it.
+        let mark = self.vm.stack.len();
+        let written = self.write_entries(table, keys, &mut text);
+        self.vm.stack_truncate(mark);
+        written?;
+        self.heap().intern_units(&text).map(Value::Str)
+    }
+
+    /// "{ k=v, k=v }" for `tostring_with_entries`. The keys are held in a userdata on the stack, and each value,
+    /// read before its key's text is written as the game's iterator reads it, in a stack slot of its own: a
+    /// key's name lookup can run Lua, which can collect, and can even remove the entry it is a key of.
+    fn write_entries(&mut self, table: TableRef, keys: Vec<Value>, text: &mut Vec<u16>) -> Result<(), Error> {
         let holder = self.heap().new_userdata(())?;
         self.heap().set_userdata_slots(holder, keys)?;
         self.push(Value::Userdata(holder))?;
-        let mut text: Vec<u16> = self.table_text(table)?.encode_utf16().collect();
+        self.push(Value::Nil)?;
+        let anchor = self.pushed() - 1;
         text.extend("{ ".encode_utf16());
         for at in 0..self.heap().userdata_slots(holder).len() {
             if at > 0 {
@@ -263,12 +278,13 @@ impl Ctx<'_> {
             }
             let key = self.heap().userdata_slots(holder)[at];
             let entry = self.heap().rawget(table, key);
-            self.entry_text(&mut text, key)?;
+            self.replace_pushed(anchor, entry)?;
+            self.entry_text(text, key)?;
             text.push(u16::from(b'='));
-            self.entry_text(&mut text, entry)?;
+            self.entry_text(text, entry)?;
         }
         text.extend(" }".encode_utf16());
-        self.heap().intern_units(&text).map(Value::Str)
+        Ok(())
     }
 
     /// A key or value in a table's entries: a table as its name and identity, anything else as `tostring`.

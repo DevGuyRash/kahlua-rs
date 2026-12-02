@@ -27,3 +27,5 @@ number	true	string	3
 string	true	string	plain
 closure	true	string	closure 0xID
 function	true	string	function 0xID
+a name lookup adds an entry	true	string	Named 0xID{ visible=7 }
+a key's name lookup removes its entry	true	string	table 0xID{ Key 0xID=Before 0xID }
