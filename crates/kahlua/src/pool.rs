@@ -82,19 +82,24 @@ where
                     .spawn_scoped(scope, move || {
                         worker(index, state, setup, script, args, claims, on_line)
                     })
-                    .expect("a thread for the worker")
             })
             .collect();
-        // A worker catches its own panic, so a thread that ends in one did so outside the worker.
+        // A worker catches its own panic, so a thread that ends in one did so outside the worker; and a thread
+        // the system would not start is that worker's failure too, never the pool's.
+        let failed = |error: Error| WorkerResult {
+            lines: Vec::new(),
+            error: Some(error),
+            wall_time: Duration::ZERO,
+            instructions: 0,
+        };
         threads
             .into_iter()
-            .map(|thread| {
-                thread.join().unwrap_or_else(|payload| WorkerResult {
-                    lines: Vec::new(),
-                    error: Some(panic_error(&*payload)),
-                    wall_time: Duration::ZERO,
-                    instructions: 0,
-                })
+            .map(|thread| match thread {
+                Ok(thread) => thread.join().unwrap_or_else(|payload| failed(panic_error(&*payload))),
+                Err(error) => failed(Error::of(
+                    ErrorKind::Panic,
+                    format!("a thread for the worker could not start: {error}"),
+                )),
             })
             .collect()
     })
