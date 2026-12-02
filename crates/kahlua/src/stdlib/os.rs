@@ -344,7 +344,9 @@ fn time(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 fn difftime(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let later = ctx.check_number(1, "difftime")?;
     let earlier = ctx.check_number(2, "difftime")?;
-    ctx.push(Value::Number(later - earlier))?;
+    // `OsLib.difftime` boxes the difference through `KahluaUtil.toDouble` (`Dialect::boxed`).
+    let difference = ctx.vm.dialect.boxed(later - earlier);
+    ctx.push(Value::Number(difference))?;
     Ok(Ret::Values(1))
 }
 

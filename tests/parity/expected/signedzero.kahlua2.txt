@@ -11,6 +11,7 @@ passed by select	-0
 passed by a vararg	-0
 tonumber of a number	-0
 tonumber of a string	-0	-0
+difftime	-0
 modf	-0
 ceil	-0
 floor of the constant	-0
