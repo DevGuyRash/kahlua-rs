@@ -5,13 +5,14 @@ use crate::{
 
 pub fn register(lua: &mut Lua) -> Result<(), Error> {
     let table = lua.heap_mut().new_table()?;
+    // CoroutineLib's names, in its order: the table walks them in the order they were set.
+    lua.register_in(table, "create", "coroutine.create", create)?;
+    lua.register_code(table, "resume", "coroutine.resume", NativeCode::Resume)?;
     let functions: &[(&str, &str, NativeFn)] = &[
-        ("create", "coroutine.create", create),
         ("yield", "coroutine.yield", yield_values),
         ("status", "coroutine.status", status),
         ("running", "coroutine.running", running),
     ];
-    lua.register_code(table, "resume", "coroutine.resume", NativeCode::Resume)?;
     for &(key, name, function) in functions {
         lua.register_in(table, key, name, function)?;
     }

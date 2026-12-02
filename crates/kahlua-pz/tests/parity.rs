@@ -197,6 +197,7 @@ probes! {
     errors => "errors";
     format => "format";
     globals => "globals";
+    libraryorder => "libraryorder";
     limits => "limits";
     math => "math";
     metatablereads => "metatablereads";

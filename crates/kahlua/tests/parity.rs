@@ -83,6 +83,12 @@ const KNOWN: &[(&str, &str, &str)] = &[
          (docs/architecture.md)",
     ),
     (
+        "libraryorder",
+        "",
+        "by design: upstream's tables iterate in their ConcurrentHashMap's order, which is unspecified; this \
+         port iterates in insertion order (docs/architecture.md)",
+    ),
+    (
         "pairssnapshot",
         "",
         "by design: upstream walks its ConcurrentHashMap, whose iterator is weakly consistent and whose order is \
@@ -155,6 +161,7 @@ probes! {
     errors => "errors";
     format => "format";
     globals => "globals";
+    libraryorder => "libraryorder";
     limits => "limits";
     math => "math";
     metatablereads => "metatablereads";

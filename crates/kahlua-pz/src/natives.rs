@@ -21,11 +21,18 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
     let Value::Table(string) = lua.get_global("string") else {
         return Err(Error::runtime("the string library is missing"));
     };
+    // `libraryorder.pz.txt` has the game's string table walk `gsub`, then these four in this order, then
+    // `__index`: they are in the library before its `__index` is set. So they go in here, and `__index`, which
+    // the core library has already set, is set again after them, which moves it after them.
     let functions: &[(&str, kahlua::NativeFn)] =
-        &[("trim", trim), ("split", split), ("contains", contains), ("sort", sort)];
+        &[("trim", trim), ("split", split), ("sort", sort), ("contains", contains)];
     for &(key, function) in functions {
         lua.register_in(string, key, &format!("string.{key}"), function)?;
     }
+    let index = Value::Str(lua.heap_mut().intern("__index")?);
+    let value = lua.heap().rawget(string, index);
+    lua.heap_mut().rawset(string, index, Value::Nil)?;
+    lua.heap_mut().rawset(string, index, value)?;
     Ok(())
 }
 

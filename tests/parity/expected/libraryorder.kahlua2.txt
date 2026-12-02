@@ -1,0 +1,5 @@
+string	sub,byte,lower,upper,format,match,gsub,reverse,gmatch,len,__index,find,char,rep
+table	wipe,insert,newarray,concat,sort,isempty,remove,pairs
+math	frexp,log,ldexp,cos,log10,randomseed,deg,atan,tanh,random,min,rad,sqrt,modf,pow,sin,huge,exp,floor,atan2,tan,sinh,max,acos,ceil,fmod,cosh,abs,pi,asin
+coroutine	resume,running,__index,yield,create,wrap,status
+os	date,difftime,time
