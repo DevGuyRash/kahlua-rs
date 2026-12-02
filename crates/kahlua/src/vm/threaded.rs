@@ -314,9 +314,14 @@ impl Context<'_> {
         let Value::Function(f) = regs[dest] else {
             return false;
         };
-        if !f.is_native() || !matches!(self.natives.get(f.arena_handle()).code, super::NativeCode::IPairs) {
+        if !f.is_native() {
             return false;
         }
+        let native = self.natives.get(f.arena_handle());
+        // `table.ipairs` carries the one iterator it hands every call (`register_raw_ipairs`).
+        let (super::NativeCode::IPairs, Some(&step)) = (native.code, native.upvalues.first()) else {
+            return false;
+        };
         let slots = usize::from(inst.b);
         if slots < 2
             || !matches!(regs[dest + 1], Value::Table(_))
@@ -325,14 +330,7 @@ impl Context<'_> {
         {
             return false;
         }
-        let step = super::NativeClosure::ipairs_step();
-        if !self
-            .budget
-            .charge(Arena::<super::NativeClosure>::SLOT_BYTES + step.allocation_size())
-        {
-            return false;
-        }
-        regs[dest] = Value::Function(self.natives.insert_native(step));
+        regs[dest] = step;
         regs[dest + 2] = Value::Number(0.0);
         if dest + 3 < usize::from(inst.c) {
             regs[dest + 3..usize::from(inst.c)].fill(Value::Nil);
@@ -353,17 +351,24 @@ impl Context<'_> {
                 let (Value::Table(t), Value::Number(i)) = (regs[base + 1], regs[base + 2]) else {
                     return None;
                 };
-                Some(self.tables.get(t.into()).next_integer(i))
+                let table = self.tables.get(t.into());
+                let step = table.next_integer(i);
+                // A step past the table's own entries reads through its metatable where the dialect does
+                // (`Heap::get`), and the slow path answers that.
+                if step.is_none() && self.dialect.metatable_reads && table.metatable().is_some() {
+                    return None;
+                }
+                Some(step)
             }
             super::NativeCode::PairsStep => {
                 let [Value::Table(t), Value::Userdata(cursor)] = *native.upvalues else {
                     unreachable!("pairs iterator captures")
                 };
-                Some(
-                    self.tables
-                        .get(t.into())
-                        .next(self.userdata.get_mut(cursor.into()).table_cursor()),
-                )
+                Some(crate::heap::pairs_step(
+                    self.tables,
+                    self.userdata.get_mut(cursor.into()),
+                    t,
+                ))
             }
             _ => None,
         }
@@ -415,6 +420,10 @@ fn perform<const OPCODE: u32>(
         }
         OP_LEN => {
             let len = match regs[inst.b as usize] {
+                // A length that reads through the metatable is measured on the slow path (`Heap::length`).
+                Value::Table(t) if cx.dialect.metatable_reads && cx.tables.get(t.into()).metatable().is_some() => {
+                    return Err(slow);
+                }
                 Value::Table(t) => cx.tables.get(t.into()).len(),
                 Value::Str(s) => cx.strings.get(s.into()).len(),
                 _ => return Err(slow),

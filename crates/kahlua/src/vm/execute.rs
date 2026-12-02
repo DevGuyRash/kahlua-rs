@@ -120,7 +120,7 @@ impl Vm {
             Value::Nil if matches!(style, CallStyle::Bytecode) => return Err(Error::runtime("Tried to call nil")),
             Value::Nil => return Err(Error::runtime("tried to call nil")),
             _ if matches!(style, CallStyle::Direct) => return Err(Error::runtime("tried to call a non-function")),
-            _ => match self.meta(fun, Name::Call) {
+            _ => match self.meta(fun, Name::Call)? {
                 Value::Function(function) => (function, Some(fun)),
                 Value::Nil => {
                     return Err(Error::runtime(format!(
@@ -952,20 +952,26 @@ impl Vm {
                         self.stack[ra] = Value::Number(self.dialect.negate(number));
                     } else {
                         self.store_pc(window);
-                        let fun = self.meta(value, Name::Unm);
+                        let fun = self.meta(value, Name::Unm)?;
                         self.meta_call(fun, [value, Value::Nil, Value::Nil], ReturnTo::One(a(i) as u8))?;
                         return Ok(());
                     }
                 }
                 OP_LEN => {
                     let value = self.get(rb!(i));
-                    let fun = self.meta(value, Name::Len);
-                    if fun.is_nil() {
-                        return Err(Error::runtime("__len not defined for operand"));
+                    if let Value::Table(table) = value {
+                        // A table reaches here only when its length reads through its metatable
+                        // (`Dialect::metatable_reads`); the threaded handler measures every other one.
+                        self.stack[ra] = Value::Number(self.heap.length(table)? as f64);
+                    } else {
+                        let fun = self.meta(value, Name::Len)?;
+                        if fun.is_nil() {
+                            return Err(Error::runtime("__len not defined for operand"));
+                        }
+                        self.store_pc(window);
+                        self.meta_call(fun, [value, Value::Nil, Value::Nil], ReturnTo::One(a(i) as u8))?;
+                        return Ok(());
                     }
-                    self.store_pc(window);
-                    self.meta_call(fun, [value, Value::Nil, Value::Nil], ReturnTo::One(a(i) as u8))?;
-                    return Ok(());
                 }
                 OP_CONCAT => {
                     let (rb, rc) = (rb!(i), rc!(i));

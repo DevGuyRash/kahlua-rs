@@ -97,8 +97,10 @@ fn table_sort_is_the_installs_own_quicksort() {
     assert_eq!(lines, ["1,3,5,9", "9,5,3,1"]);
 }
 
+/// The game's `TableLib` hands every `ipairs` call its one static `ipairs_iterator` (the `pairssnapshot` probe
+/// records `rawequal` of two of them as true in the game), and the iterator outlives a collection.
 #[test]
-fn ipairs_returns_a_fresh_callable_and_preserves_the_table_argument() {
+fn ipairs_hands_every_call_one_iterator_and_preserves_the_table_argument() {
     let Some(mut lua) = profile() else { return };
     lua.gc_stress(std::env::var_os("KAHLUA_GC_STRESS").is_some());
     let lines = printed(
@@ -117,5 +119,5 @@ fn ipairs_returns_a_fresh_callable_and_preserves_the_table_argument() {
         print(g(state2, 1))
     "#,
     );
-    assert_eq!(lines, ["false\ttrue\ttrue\t0\t0", "1\tfirst", "2\tsecond"]);
+    assert_eq!(lines, ["true\ttrue\ttrue\t0\t0", "1\tfirst", "2\tsecond"]);
 }

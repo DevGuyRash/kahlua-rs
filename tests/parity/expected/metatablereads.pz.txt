@@ -1,0 +1,14 @@
+chain	1	1	1
+before index	field	idx	function
+length	2	3
+ipairs	1=a,2=b
+unpack concat	base	base	1
+insert	base	added
+class miss	nil
+newindex	direct	via newindex
+metamethod through the chain	true	added
+self miss	false
+self rawget	false
+self write	false
+two-cycle	false
+done

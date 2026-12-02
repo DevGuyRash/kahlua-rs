@@ -818,7 +818,7 @@ fn add_value(
     };
     let key = Value::Str(ctx.heap().intern_units(&matched)?);
     let value = match replacement {
-        Value::Table(table) => ctx.heap().rawget(table, key),
+        Value::Table(table) => ctx.heap().get(table, key)?,
         // Kahlua calls it with the match and two nils (`thread.call(repl, match, null, null)`), so a function
         // that counts its arguments sees three. A call can collect, so `key` is interned again below rather
         // than kept across it.

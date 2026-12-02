@@ -83,6 +83,13 @@ const KNOWN: &[(&str, &str, &str)] = &[
          (docs/architecture.md)",
     ),
     (
+        "pairssnapshot",
+        "",
+        "by design: upstream walks its ConcurrentHashMap, whose iterator is weakly consistent and whose order is \
+         unspecified; this port walks the live table in insertion order (docs/architecture.md). The game's \
+         snapshot of the keys is what the game suite checks",
+    ),
+    (
         "math",
         "exp one\t",
         "by design: HotSpot computes `Math.exp` with a platform intrinsic, and this port uses fdlibm so that \
@@ -144,9 +151,11 @@ probes! {
     globals => "globals";
     limits => "limits";
     math => "math";
+    metatablereads => "metatablereads";
     metatables => "metatables";
     numbers => "numbers";
     os => "os";
+    pairssnapshot => "pairssnapshot";
     patterns => "patterns";
     random => "random";
     sort => "sort";

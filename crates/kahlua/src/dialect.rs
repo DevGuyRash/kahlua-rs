@@ -37,6 +37,15 @@ pub struct Dialect {
     /// An error the VM raises (arithmetic, indexing, a call of nil) or any other native raises is handed back
     /// as upstream hands it back: run against the game's jar, twenty cases split exactly that way.
     pub coroutine_error_halts: bool,
+    /// A read of a key a table lacks is answered by its metatable's read of the same key, and so on up the
+    /// chain, before any `__index`: the game's `KahluaTableImpl.rawget`. The VM's reads, `rawget`, the
+    /// length operator and the library functions that read a table all go through it, and so do the lookups
+    /// of a metamethod in a metatable. Upstream reads the table alone.
+    pub metatable_reads: bool,
+    /// `pairs` copies the table's keys when it is called and reads each key's value as it reaches it: the
+    /// game's `KahluaTableImpl.iterator`. A key deleted during the loop still comes, with a nil value, a key
+    /// added is never reached, and a table empty at the call yields nothing. Upstream walks the live table.
+    pub pairs_snapshot: bool,
 }
 
 impl Dialect {
@@ -59,9 +68,10 @@ impl Lua {
     /// Sets them. A profile calls this once, before anything runs.
     pub fn set_dialect(&mut self, dialect: Dialect) {
         self.vm.dialect = dialect;
-        // The heap owns the tables, and a key is refused where a table is written, so it carries that one
-        // behaviour itself rather than reaching back for the whole set.
+        // The heap owns the tables, and a key is refused where a table is written and a read answered where it
+        // is read, so it carries those behaviours itself rather than reaching back for the whole set.
         self.vm.heap.nil_key_ignored = dialect.nil_key_ignored;
+        self.vm.heap.metatable_reads = dialect.metatable_reads;
     }
 }
 
@@ -78,6 +88,8 @@ mod tests {
                 nil_key_ignored: false,
                 tolerant_date_format: false,
                 coroutine_error_halts: false,
+                metatable_reads: false,
+                pairs_snapshot: false,
             }
         );
         assert_eq!(Lua::new_bare().dialect(), Dialect::default());

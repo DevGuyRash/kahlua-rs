@@ -165,6 +165,8 @@ impl Ctx<'_> {
         self.vm.call_boundary(function, args)
     }
 
+    /// `object[key]` as the VM reads it, `__index` included. A metamethod runs Lua, which can collect: keep
+    /// any heap reference needed afterwards on the Lua stack.
     pub fn index(&mut self, object: Value, key: Value) -> Result<Value, Error> {
         match self.vm.find_index(object, key)? {
             Lookup::Value(value) => Ok(value),
@@ -172,6 +174,8 @@ impl Ctx<'_> {
         }
     }
 
+    /// `object[key] = value` as the VM assigns it, `__newindex` included. A metamethod runs Lua, which can
+    /// collect: keep any heap reference needed afterwards on the Lua stack.
     pub fn set_index(&mut self, object: Value, key: Value, value: Value) -> Result<(), Error> {
         if let Some(fun) = self.vm.find_newindex(object, key, value)? {
             self.call_meta(fun, [object, key, value])?;
@@ -185,6 +189,8 @@ impl Ctx<'_> {
             .map(|values| values.first().copied().unwrap_or(Value::Nil))
     }
 
+    /// `tostring(value)`, `__tostring` included. A metamethod runs Lua, which can collect: keep any heap
+    /// reference needed afterwards on the Lua stack.
     pub fn tostring(&mut self, value: Value) -> Result<StrRef, Error> {
         self.tostring_value(value).and_then(|value| match value {
             Value::Str(s) => Ok(s),
@@ -207,7 +213,7 @@ impl Ctx<'_> {
             }
             Value::Nil | Value::Bool(_) => self.vm.heap.java_string(value, true),
             _ => {
-                let fun = self.vm.meta(value, Name::ToString);
+                let fun = self.vm.meta(value, Name::ToString)?;
                 if !fun.is_nil() {
                     let result = self.call_meta(fun, [value, Value::Nil, Value::Nil])?;
                     if matches!(result, Value::Nil | Value::Str(_)) {

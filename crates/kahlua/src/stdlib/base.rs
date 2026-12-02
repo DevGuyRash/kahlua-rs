@@ -130,7 +130,7 @@ fn tonumber(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 fn getmetatable(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     require_count(ctx, 1)?;
     let value = ctx.arg(1);
-    let protected = ctx.vm.meta(value, Name::Metatable);
+    let protected = ctx.vm.meta(value, Name::Metatable)?;
     let meta = if protected.is_nil() {
         ctx.vm.metatable(value).map_or(Value::Nil, Value::Table)
     } else {
@@ -203,7 +203,7 @@ fn unpack(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let first = bound(ctx, 2)?.unwrap_or(1);
     let last = match bound(ctx, 3)? {
         Some(last) => last,
-        None => ctx.heap().table(base_table(table, java::TABLE_LEN)?).len() as i32,
+        None => ctx.heap().length(base_table(table, java::TABLE_LEN)?)? as i32,
     };
     let count = last.wrapping_sub(first).wrapping_add(1).max(0) as usize;
     // Kahlua writes the results over the arguments (`setTop(nReturnValues)`), so a result costs no
@@ -212,7 +212,7 @@ fn unpack(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     for i in 0..count {
         let table = base_table(table, java::TABLE_RAWGET)?;
         let key = Value::Number(f64::from(first.wrapping_add(i as i32)));
-        let value = ctx.heap().rawget(table, key);
+        let value = ctx.heap().get(table, key)?;
         ctx.set_slot(i, value)?;
     }
     Ok(Ret::Values(count))
@@ -300,7 +300,7 @@ fn rawget(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     require_count(ctx, 2)?;
     let table = base_table(table_arg(ctx, 1)?, java::TABLE_RAWGET)?;
     let key = ctx.arg(2);
-    let value = ctx.heap().rawget(table, key);
+    let value = ctx.heap().get(table, key)?;
     result(ctx, value)
 }
 

@@ -1,0 +1,10 @@
+delete and add	a=1,b=nil,c=3
+value changed	a=1,b=20
+array part	1=10,2=20,3=nil
+cleared in the loop	no next	0
+empty at the call	0
+taken before the change	a	nil
+then	0
+independent	true	2	2
+results	1	function
+ipairs one iterator	true	function

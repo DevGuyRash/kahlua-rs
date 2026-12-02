@@ -66,6 +66,8 @@ pub const DIALECT: Dialect = Dialect {
     nil_key_ignored: true,
     tolerant_date_format: true,
     coroutine_error_halts: true,
+    metatable_reads: true,
+    pairs_snapshot: true,
 };
 
 /// What the install the profile was built from says about itself.

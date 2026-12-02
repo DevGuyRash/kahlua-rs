@@ -289,7 +289,19 @@ impl Lua {
         name: &str,
         code: NativeCode,
     ) -> Result<FnRef, Error> {
-        let native = self.vm.heap.new_native(NativeClosure::named(name, code, &[]))?;
+        self.register_code_capturing(table, key, name, code, &[])
+    }
+
+    /// `register_code` for a native that keeps values of its own, which the collector traces through it.
+    pub(crate) fn register_code_capturing(
+        &mut self,
+        table: TableRef,
+        key: &str,
+        name: &str,
+        code: NativeCode,
+        upvalues: &[Value],
+    ) -> Result<FnRef, Error> {
+        let native = self.vm.heap.new_native(NativeClosure::named(name, code, upvalues))?;
         let key = Value::Str(self.heap_mut().intern(key)?);
         self.heap_mut().rawset(table, key, Value::Function(native))?;
         Ok(native)

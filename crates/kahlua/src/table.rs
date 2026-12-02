@@ -211,11 +211,34 @@ impl Place {
 }
 
 /// An insertion-ordered cursor. The serial preserves its place if its last key is removed.
+///
+/// A cursor over a snapshot (`TableCursor::over_keys`) walks the keys its userdata holds instead, as the game's
+/// `KahluaTableImpl.iterator` walks the keys it copied when it was made.
 #[derive(Clone, Debug, Default)]
 pub struct TableCursor {
     index: usize,
     version: u64,
     serial: u64,
+    keys: bool,
+}
+
+impl TableCursor {
+    /// A cursor over the keys its userdata holds, taken when `pairs` was called.
+    pub(crate) fn over_keys() -> Self {
+        Self {
+            keys: true,
+            ..Self::default()
+        }
+    }
+
+    /// For a cursor over a snapshot, the position of the next key in it, advancing past it; `None` for a
+    /// cursor over the live table.
+    pub(crate) fn next_key(&mut self) -> Option<usize> {
+        self.keys.then(|| {
+            self.index += 1;
+            self.index - 1
+        })
+    }
 }
 
 #[derive(Default)]
@@ -586,6 +609,15 @@ impl Table {
             Storage::Sequence(values) => values.is_empty(),
             Storage::Ordered(map) => map.entries.len() == map.tombstones,
             Storage::Array(array) => array.len == 0,
+        }
+    }
+
+    /// How many entries the table holds: `KahluaTableImpl.size()`, its map's size.
+    pub fn count(&self) -> usize {
+        match &self.storage {
+            Storage::Sequence(values) => values.len(),
+            Storage::Ordered(map) => map.entries.len() - map.tombstones,
+            Storage::Array(array) => array.data.iter().filter(|value| !value.is_nil()).count(),
         }
     }
 

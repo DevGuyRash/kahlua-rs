@@ -78,8 +78,9 @@ fn key(index: i32) -> Value {
     Value::Number(f64::from(index))
 }
 
-fn length(ctx: &mut Ctx<'_>, table: TableRef) -> i32 {
-    ctx.heap().table(table).len() as i32
+/// `table.len()`: Kahlua's border search, through the metatable where the dialect reads through it.
+fn length(ctx: &mut Ctx<'_>, table: TableRef) -> Result<i32, Error> {
+    Ok(ctx.heap().length(table)? as i32)
 }
 
 fn concat(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
@@ -98,7 +99,7 @@ fn concat(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let last = if nargs >= 4 {
         position_arg(ctx, 4, java::Null::Slot(java::CONCAT_LAST))?
     } else {
-        length(ctx, table_of(table, java::TABLE_LEN)?)
+        length(ctx, table_of(table, java::TABLE_LEN)?)?
     };
     let mut buffer = Vec::new();
     for index in first..=last {
@@ -107,7 +108,7 @@ fn concat(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         if index > first {
             buffer.extend_from_slice(&separator);
         }
-        let value = ctx.heap().rawget(table, key(index));
+        let value = ctx.heap().get(table, key(index))?;
         buffer.extend(raw_tostring(ctx, value));
     }
     let result = ctx.heap().intern_units(&buffer)?;
@@ -122,7 +123,7 @@ fn insert(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     // `TableLib.insert` reads the border before it looks at the argument count, so a nil table fails there
     // whichever form it was called in (TableLib.java:208–220).
     let table = table_of(table_arg(ctx, 1)?, java::TABLE_LEN)?;
-    let end = length(ctx, table) + 1;
+    let end = length(ctx, table)? + 1;
     let (position, element) = if ctx.nargs() > 2 {
         (
             position_arg(ctx, 2, java::Null::Result(java::RAW_TONUMBER))?,
@@ -133,7 +134,7 @@ fn insert(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     };
     // TableLib.insert(KahluaThread, KahluaTable, int, Object) shifts with __index and
     // __newindex in play, and re-reads the border after the position was taken from it.
-    let len = length(ctx, table);
+    let len = length(ctx, table)?;
     for index in (position..=len).rev() {
         ctx.poll_interrupt()?;
         let value = ctx.index(Value::Table(table), key(index))?;
@@ -146,7 +147,7 @@ fn insert(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 fn remove(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     // The border again, read before the argument count as `TableLib.remove` reads it.
     let table = table_of(get_table(ctx)?, java::TABLE_LEN)?;
-    let end = length(ctx, table);
+    let end = length(ctx, table)?;
     let position = if ctx.nargs() > 1 {
         position_arg(ctx, 2, java::Null::Result(java::RAW_TONUMBER))?
     } else {
@@ -155,7 +156,7 @@ fn remove(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let removed = ctx.index(Value::Table(table), key(position))?;
     // The result stays on the stack, so the shifts below cannot collect it.
     ctx.push(removed)?;
-    let len = length(ctx, table);
+    let len = length(ctx, table)?;
     for index in position..len {
         ctx.poll_interrupt()?;
         let value = ctx.index(Value::Table(table), key(index + 1))?;
@@ -176,9 +177,9 @@ fn newarray(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     ctx.push(Value::Table(array))?;
     match ctx.arg(1) {
         Value::Table(source) if nargs == 1 => {
-            let len = length(ctx, source);
+            let len = length(ctx, source)?;
             for index in (1..=len).rev() {
-                let value = ctx.heap().rawget(source, key(index));
+                let value = ctx.heap().get(source, key(index))?;
                 ctx.heap().rawset(array, key(index), value)?;
             }
         }
@@ -199,8 +200,17 @@ fn pairs(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let Value::Table(table) = ctx.arg(1) else {
         return Err(Error::runtime("Expected a table"));
     };
-    // KahluaTableIterator over the entries, as a native closure over a cursor.
-    let cursor = ctx.heap().new_userdata(TableCursor::default())?;
+    // KahluaTableIterator over the entries, as a native closure over a cursor. A dialect whose iterator copies
+    // the keys when it is made (`Dialect::pairs_snapshot`) keeps them in the cursor's slots, where the collector
+    // traces them.
+    let cursor = if ctx.vm.dialect.pairs_snapshot {
+        let keys: Vec<Value> = ctx.heap().table(table).entries().map(|(key, _)| key).collect();
+        let cursor = ctx.heap().new_userdata(TableCursor::over_keys())?;
+        ctx.heap().set_userdata_slots(cursor, keys)?;
+        cursor
+    } else {
+        ctx.heap().new_userdata(TableCursor::default())?
+    };
     let iterator = ctx.new_code(
         "table.pairs iterator",
         crate::vm::NativeCode::PairsStep,
@@ -211,19 +221,30 @@ fn pairs(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 }
 
 /// Install the raw integer iterator used by profiles with a native table.ipairs.
+///
+/// The game's `TableLib` keeps one static `ipairs_iterator` and hands it to every call, so the iterator is made
+/// once here and `table.ipairs` carries it.
 pub fn register_raw_ipairs(lua: &mut Lua, table: TableRef) -> Result<(), Error> {
-    lua.register_code(table, "ipairs", "table.ipairs", crate::vm::NativeCode::IPairs)?;
+    let step = lua.vm.heap.new_native(crate::vm::NativeClosure::ipairs_step())?;
+    lua.register_code_capturing(
+        table,
+        "ipairs",
+        "table.ipairs",
+        crate::vm::NativeCode::IPairs,
+        &[Value::Function(step)],
+    )?;
     Ok(())
 }
 
-/// A raw integer iterator for profiles that provide native Lua 5.1 ipairs.
+/// A raw integer iterator for profiles that provide native Lua 5.1 ipairs: the one iterator `table.ipairs`
+/// carries, the table and 0.
 pub fn raw_ipairs(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let table = ctx.arg(1);
     if !matches!(table, Value::Table(_)) {
         return Err(Error::runtime("Expected a table"));
     }
-    let step = ctx.vm.heap.new_native(crate::vm::NativeClosure::ipairs_step())?;
-    ctx.push(Value::Function(step))?;
+    let step = ctx.upvalue(0);
+    ctx.push(step)?;
     ctx.push(table)?;
     ctx.push(Value::Number(0.0))?;
     Ok(Ret::Values(3))
@@ -239,9 +260,12 @@ pub(crate) fn ipairs_step(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
             return Err(Error::runtime(format!("Expected a number, got {}", other.type_name())));
         }
     };
-    let Some((key, value)) = ctx.heap().table(table).next_integer(index) else {
+    // `t.rawget(i + 1)`, which reads through the metatable where the dialect does (`Heap::get`).
+    let key = Value::Number(index + 1.0);
+    let value = ctx.heap().get(table, key)?;
+    if value.is_nil() {
         return Ok(Ret::Values(0));
-    };
+    }
     ctx.push(key)?;
     ctx.push(value)?;
     Ok(Ret::Values(2))

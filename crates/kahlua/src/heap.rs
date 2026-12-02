@@ -10,6 +10,10 @@ use crate::{
 
 pub const OUT_OF_MEMORY: &str = "not enough memory";
 
+/// How far `Heap::get` follows a chain of metatables before it calls the chain endless: the game recurses
+/// until its Java stack overflows, which only a cycle reaches.
+const METATABLE_CHAIN: usize = 100;
+
 pub(crate) fn out_of_memory() -> Error {
     Error::of(ErrorKind::Memory, OUT_OF_MEMORY)
 }
@@ -176,9 +180,16 @@ pub(crate) struct Userdata {
     pub slots: Vec<Value>,
 }
 
-impl Userdata {
-    pub(crate) fn table_cursor(&mut self) -> &mut crate::TableCursor {
-        self.value.downcast_mut().expect("table.pairs owns its iterator cursor")
+/// One step of a `table.pairs` iterator over `table`, whose cursor is `cursor`: the next entry of the live table,
+/// or, for a cursor over a snapshot, the next key it holds with that key's own value now, which is nil for a key
+/// deleted since (`KahluaTableImpl.iterator`: `delegate.get(keys[i])`).
+pub(crate) fn pairs_step(tables: &Arena<Table>, cursor: &mut Userdata, table: TableRef) -> Option<(Value, Value)> {
+    let table = tables.get(table.into());
+    let Userdata { value, slots, .. } = cursor;
+    let cursor: &mut crate::TableCursor = value.downcast_mut().expect("table.pairs owns its iterator cursor");
+    match cursor.next_key() {
+        Some(at) => slots.get(at).map(|&key| (key, table.rawget(key))),
+        None => table.next(cursor),
     }
 }
 
@@ -199,6 +210,8 @@ pub struct Heap {
     pub(crate) limit: Option<usize>,
     /// `Dialect::nil_key_ignored`, kept here because a key is refused where a table is written.
     pub(crate) nil_key_ignored: bool,
+    /// `Dialect::metatable_reads`, kept here because a table is read here.
+    pub(crate) metatable_reads: bool,
 }
 
 macro_rules! arena_alloc {
@@ -292,13 +305,57 @@ impl Heap {
     }
 
     pub(crate) fn next_pair(&mut self, table: TableRef, cursor: UdRef) -> Option<(Value, Value)> {
-        self.tables
-            .get(table.into())
-            .next(self.userdata.get_mut(cursor.into()).table_cursor())
+        pairs_step(&self.tables, self.userdata.get_mut(cursor.into()), table)
     }
 
     pub fn rawget(&self, table: TableRef, key: Value) -> Value {
         self.table(table).rawget(key)
+    }
+
+    /// `table[key]` as Kahlua's own `KahluaTable.rawget` answers it.
+    ///
+    /// In a dialect whose reads fall back to the metatable (`Dialect::metatable_reads`, the game's
+    /// `KahluaTableImpl.rawget`), a key the table lacks is read from its metatable the same way, and so on up
+    /// the chain. A chain that never ends (a table that is its own metatable, or two that are each other's)
+    /// overflows the game's Java stack, which a pcall catches; here it raises "loop in gettable". Elsewhere,
+    /// and for a `KahluaArray`, it is the table's own entry.
+    pub(crate) fn get(&self, table: TableRef, key: Value) -> Result<Value, Error> {
+        let mut current = table;
+        for _ in 0..METATABLE_CHAIN {
+            let held = self.table(current);
+            let value = held.rawget(key);
+            if !value.is_nil() || !self.metatable_reads || key.is_nil() || held.is_array() {
+                return Ok(value);
+            }
+            match held.metatable() {
+                Some(next) => current = next,
+                None => return Ok(Value::Nil),
+            }
+        }
+        Err(Error::runtime("loop in gettable"))
+    }
+
+    /// `#table` as Kahlua answers it: `KahluaUtil.len(table, 0, 2 * size)`, the border search over the
+    /// table's reads, which in a dialect whose reads fall back to the metatable reach its entries too.
+    pub(crate) fn length(&self, table: TableRef) -> Result<usize, Error> {
+        let held = self.table(table);
+        if !self.metatable_reads || held.metatable().is_none() || held.is_array() {
+            return Ok(held.len());
+        }
+        let present = |n: usize| self.get(table, Value::Number(n as f64)).map(|value| !value.is_nil());
+        let (mut low, mut high) = (0, 2 * held.count());
+        while low < high {
+            let middle = low + (high - low).div_ceil(2);
+            if present(middle)? {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        while present(low + 1)? {
+            low += 1;
+        }
+        Ok(low)
     }
 
     pub fn rawset(&mut self, table: TableRef, key: Value, value: Value) -> Result<(), Error> {

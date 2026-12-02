@@ -1,0 +1,14 @@
+chain	nil	nil	nil
+before index	idx	idx	nil
+length	0	1
+ipairs	
+unpack concat	nil	null	0
+insert	added	nil
+class miss	nil
+newindex	via newindex	via newindex
+metamethod through the chain	false	string
+self miss	true
+self rawget	true
+self write	true
+two-cycle	true
+done

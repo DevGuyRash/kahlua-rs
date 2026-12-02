@@ -95,9 +95,12 @@ impl Vm {
         self.names[name as usize]
     }
 
-    pub(crate) fn meta(&self, value: Value, name: Name) -> Value {
-        self.metatable(value)
-            .map_or(Value::Nil, |table| self.heap.rawget(table, Value::Str(self.name(name))))
+    /// `name` in `value`'s metatable, read as Kahlua reads a table (`Heap::get`), or nil without one.
+    pub(crate) fn meta(&self, value: Value, name: Name) -> Result<Value, Error> {
+        match self.metatable(value) {
+            Some(table) => self.heap.get(table, Value::Str(self.name(name))),
+            None => Ok(Value::Nil),
+        }
     }
 
     pub(crate) fn named_rawget(&self, table: TableRef, name: &str) -> Value {
@@ -106,21 +109,25 @@ impl Vm {
             .map_or(Value::Nil, |name| self.heap.rawget(table, Value::Str(name)))
     }
 
-    fn binary_meta(&self, lhs: Value, rhs: Value, name: Name) -> Value {
-        let first = self.meta(lhs, name);
-        if first.is_nil() { self.meta(rhs, name) } else { first }
+    fn binary_meta(&self, lhs: Value, rhs: Value, name: Name) -> Result<Value, Error> {
+        let first = self.meta(lhs, name)?;
+        if first.is_nil() {
+            self.meta(rhs, name)
+        } else {
+            Ok(first)
+        }
     }
 
     pub(super) fn find_index(&self, object: Value, key: Value) -> Result<Lookup, Error> {
         let mut current = object;
         for _ in 0..MAX_INDEX_RECURSION {
             if let Value::Table(table) = current {
-                let value = self.heap.rawget(table, key);
+                let value = self.heap.get(table, key)?;
                 if !value.is_nil() {
                     return Ok(Lookup::Value(value));
                 }
             }
-            match self.meta(current, Name::Index) {
+            match self.meta(current, Name::Index)? {
                 Value::Nil if matches!(current, Value::Table(_)) => return Ok(Lookup::Value(Value::Nil)),
                 Value::Nil => {
                     return Err(Error::runtime(format!(
@@ -138,9 +145,9 @@ impl Vm {
     pub(super) fn find_newindex(&mut self, object: Value, key: Value, value: Value) -> Result<Option<Value>, Error> {
         let mut current = object;
         for _ in 0..MAX_INDEX_RECURSION {
-            let meta = self.meta(current, Name::NewIndex);
+            let meta = self.meta(current, Name::NewIndex)?;
             if let Value::Table(table) = current {
-                if meta.is_nil() || !self.heap.rawget(table, key).is_nil() {
+                if meta.is_nil() || !self.heap.get(table, key)?.is_nil() {
                     self.heap.rawset(table, key, value)?;
                     return Ok(None);
                 }
@@ -218,7 +225,7 @@ impl Vm {
             return Ok(Flow::Same);
         }
         let name = ARITHMETIC[(opcode - OP_ADD) as usize];
-        let fun = self.binary_meta(lhs, rhs, name);
+        let fun = self.binary_meta(lhs, rhs, name)?;
         if fun.is_nil() {
             return Err(Error::runtime(format!("{} not defined for operands", name.text())));
         }
@@ -264,10 +271,10 @@ impl Vm {
         skip_if: bool,
     ) -> Result<Option<bool>, Error> {
         let name = COMPARISON[(opcode - OP_EQ) as usize];
-        let mut fun = self.comparison_meta(lhs, rhs, name);
+        let mut fun = self.comparison_meta(lhs, rhs, name)?;
         let mut invert = false;
         if fun.is_nil() && opcode == OP_LE {
-            fun = self.comparison_meta(lhs, rhs, Name::Lt);
+            fun = self.comparison_meta(lhs, rhs, Name::Lt)?;
             std::mem::swap(&mut lhs, &mut rhs);
             invert = true;
         }
@@ -281,9 +288,13 @@ impl Vm {
         Ok(Some(false))
     }
 
-    fn comparison_meta(&self, lhs: Value, rhs: Value, name: Name) -> Value {
-        let left = self.meta(lhs, name);
-        if left == self.meta(rhs, name) { left } else { Value::Nil }
+    fn comparison_meta(&self, lhs: Value, rhs: Value, name: Name) -> Result<Value, Error> {
+        let left = self.meta(lhs, name)?;
+        Ok(if left == self.meta(rhs, name)? {
+            left
+        } else {
+            Value::Nil
+        })
     }
 
     pub(super) fn concat(
@@ -314,7 +325,7 @@ impl Vm {
             return Ok(Flow::Same);
         } else {
             let left = self.get(next - 1);
-            let fun = self.binary_meta(left, result, Name::Concat);
+            let fun = self.binary_meta(left, result, Name::Concat)?;
             if fun.is_nil() {
                 return Err(Error::runtime(format!(
                     "__concat not defined for operands: {} and {}",

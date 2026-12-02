@@ -192,9 +192,11 @@ probes! {
     globals => "globals";
     limits => "limits";
     math => "math";
+    metatablereads => "metatablereads";
     metatables => "metatables";
     numbers => "numbers";
     os => "os";
+    pairssnapshot => "pairssnapshot";
     patterns => "patterns";
     random => "random";
     sort => "sort";
