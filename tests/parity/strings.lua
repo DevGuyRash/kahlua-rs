@@ -97,6 +97,10 @@ print("gsub table", ("ab"):gsub("%a", { a = "A" }))
 print("gsub function", ("ab"):gsub("%a", function(c) return c:upper() end))
 print("gsub function nil", ("ab"):gsub("%a", function(c) return nil end))
 print("gsub function false", ("ab"):gsub("%a", function(c) return false end))
+-- What a replacement function is called with: the first capture (or the whole match), then two nils.
+print("gsub function arguments", ("x"):gsub(".", function(...) return select("#", ...) end))
+print("gsub function captures", ("ab"):gsub("(a)(b)", function(x, y) return tostring(x) .. "/" .. tostring(y) end))
+print("gsub function position", ("ab"):gsub("()a", function(p) return type(p) .. p end))
 
 print("match", ("key=value"):match("(%w+)=(%w+)"))
 print("match none", tostring(("abc"):match("%d")))
