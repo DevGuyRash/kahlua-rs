@@ -203,7 +203,8 @@ fn pairs(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     // KahluaTableIterator over the entries, as a native closure over a cursor. A dialect whose iterator copies
     // the keys when it is made (`Dialect::pairs_snapshot`) keeps them in the cursor's slots, where the collector
     // traces them.
-    let cursor = if ctx.vm.dialect.pairs_snapshot {
+    // A `KahluaArray`, which `table.newarray` makes, has its own live iterator in the game too.
+    let cursor = if ctx.vm.dialect.pairs_snapshot && !ctx.heap().table(table).is_array() {
         let keys: Vec<Value> = ctx.heap().table(table).entries().map(|(key, _)| key).collect();
         let cursor = ctx.heap().new_userdata(TableCursor::over_keys())?;
         ctx.heap().set_userdata_slots(cursor, keys)?;

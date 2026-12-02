@@ -54,6 +54,17 @@ early.b = 2
 print("taken before the change", before())
 print("then", select("#", before()))
 
+-- A KahluaArray, which table.newarray makes, walks itself live in the game.
+local array = table.newarray(10, 20, 30)
+local walk_array = table.pairs(array)
+array[2] = nil
+array[4] = 40
+local array_seen = {}
+for k, v in walk_array do
+	array_seen[#array_seen + 1] = k .. "=" .. tostring(v)
+end
+print("newarray walked live", table.concat(array_seen, ","))
+
 local shared = { a = 1, b = 2 }
 local first, second = pairs(shared), pairs(shared)
 local k1 = first()

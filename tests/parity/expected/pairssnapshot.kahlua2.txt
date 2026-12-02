@@ -5,6 +5,7 @@ cleared in the loop	no next	0
 empty at the call	0
 taken before the change	a	1
 then	2
+newarray walked live	1=10,3=30,4=40
 independent	true	2	2
 results	1	function
 ipairs one iterator	true	function
