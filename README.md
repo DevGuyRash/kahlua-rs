@@ -69,6 +69,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 ```
 
+### Build for a particular workload
+
+The usual release build is `cargo build --release`. On a Unix host, `tools/build-pgo.sh` can train a release on the Lua programs you expect to run. It builds an instrumented CLI, sets `KAHLUA_BIN` to its absolute path for your training command, and rebuilds the CLI with the resulting profile. Install the matching LLVM tool with `rustup component add llvm-tools-preview`, or set `LLVM_PROFDATA` to its executable. For example, this runs the checked-in sorting probe as the training command:
+
+```sh
+tools/build-pgo.sh sh -c '"$KAHLUA_BIN" run "$1" >/dev/null' sh tests/parity/sort.lua
+target/pgo-release/kahlua -e 'print(6 * 7)'
+```
+
+Choose training inputs that exercise your workload, then compare the result with a regular release on different inputs. The script accepts a command and its arguments, so one training command can run several programs. It prints the resulting path under `$CARGO_TARGET_DIR/pgo-release` (default `target/pgo-release`).
+
 ## License
 
 MIT, for this port. Kahlua2's notice, and the notices of LuaJ, Lua 5.1 and fdlibm, are in [NOTICE](NOTICE).
