@@ -16,6 +16,7 @@ use kahlua_compiler::{Constant, opcode::*};
 
 fn proto(code: Vec<u32>, constants: Vec<Constant>, registers: u8) -> Proto {
     Proto {
+        name: Default::default(),
         source: "bench".into(),
         line_defined: 0,
         last_line_defined: 0,

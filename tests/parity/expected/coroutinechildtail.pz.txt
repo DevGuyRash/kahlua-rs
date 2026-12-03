@@ -1,0 +1,4 @@
+REFERENCE ERROR Cannot read field "prototype" because "closure" is null java.lang.NullPointerException
+at pcall
+at coroutinechildtail.lua:2
+

@@ -14,6 +14,7 @@ fn new_lua() -> Lua {
 
 fn proto(code: Vec<u32>, constants: Vec<Constant>, registers: u8, params: u8) -> Proto {
     Proto {
+        name: Default::default(),
         source: "fixture".into(),
         line_defined: 0,
         last_line_defined: 0,

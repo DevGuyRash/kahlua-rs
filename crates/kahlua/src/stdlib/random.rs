@@ -23,7 +23,7 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
     // RandomLib.java:36-43: the class metatable carries `random` and `seed`, but not `newrandom`.
     let methods: &[(&str, &str, NativeFn)] = &[("random", "random", random), ("seed", "seed", seed)];
     for &(key, name, function) in methods {
-        lua.register_in(class, key, name, function)?;
+        lua.register_java_native(class, key, name, function, crate::vm::JavaNativeIdentity::RandomLib)?;
     }
     let index = Value::Str(lua.heap_mut().intern("__index")?);
     lua.heap_mut().rawset(class, index, Value::Table(class))?;
@@ -37,7 +37,13 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
         let key = Value::Str(lua.heap_mut().intern(key)?);
         lua.heap_mut().rawset(registry, key, value)?;
     }
-    lua.register("newrandom", newrandom)?;
+    lua.register_java_native(
+        lua.globals(),
+        "newrandom",
+        "newrandom",
+        newrandom,
+        crate::vm::JavaNativeIdentity::RandomLib,
+    )?;
     Ok(())
 }
 
@@ -75,7 +81,7 @@ fn random(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let bound = high.wrapping_sub(low).wrapping_add(1);
     let draw = with_random(ctx, object, "random", |random| random.next_int_bound(bound))?
         // java.util.Random's own message for a bound that is not positive
-        .ok_or_else(|| Error::runtime("bound must be positive"))?;
+        .ok_or_else(|| Error::java(crate::error::JavaException::IllegalArgument, "bound must be positive"))?;
     ctx.push(Value::Number(f64::from(low.wrapping_add(draw))))?;
     Ok(Ret::Values(1))
 }

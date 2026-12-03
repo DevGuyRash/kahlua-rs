@@ -1,0 +1,4 @@
+tail pcall resume	false	Cannot read field "prototype" because "closure" is null java.lang.NullPointerException		java.lang.NullPointerException: Cannot read field "prototype" because "closure" is null
+tail resume in nested coroutine	false	Cannot read field "prototype" because "closure" is null java.lang.NullPointerException		java.lang.NullPointerException: Cannot read field "prototype" because "closure" is null
+tail resume in gsub callback	false	java.lang.RuntimeException java.lang.NullPointerException: Cannot read field "prototype" because "closure" is null in gsub java.lang.RuntimeException	at gsub\n	java.lang.RuntimeException: java.lang.RuntimeException java.lang.NullPointerException: Cannot read field "prototype" because "closure" is null in gsub
+tail pcall resume within child	false	Cannot read field "restoreTop" because "callFrame" is null		nil

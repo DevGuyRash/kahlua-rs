@@ -129,7 +129,13 @@ fn require(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let proto = kahlua_compiler::compile(&source, &chunk_name).map_err(|e| Error::runtime(e.into_message()))?;
+    let proto = ctx.dialect().compile_source(&source, Some(&chunk_name)).map_err(|e| {
+        if e.is_token_index_error() {
+            Error::java(crate::error::JavaException::ArrayIndex, e.into_message())
+        } else {
+            Error::runtime(e.into_message())
+        }
+    })?;
     let env = ctx.globals();
     let function = ctx.load_proto(&proto, &chunk_name, env)?;
     let results = ctx.call(Value::Function(function), &[])?;

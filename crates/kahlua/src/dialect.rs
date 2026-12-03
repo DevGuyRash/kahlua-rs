@@ -29,15 +29,10 @@ pub struct Dialect {
     /// Upstream reads two characters to look for `*t` whatever the length, and so fails on a shorter format
     /// with the JVM's own index error.
     pub tolerant_date_format: bool,
-    /// An error raised by `error` (or by `assert`, which calls it) that leaves a coroutine resumed inside a
-    /// protected call stops the program, with "Internal Kahlua error - coroutine changed in pcall", instead
-    /// of being handed back by the resume.
-    ///
-    /// Upstream hands it back: `coroutine.resume` answers `false` and the message. In the game's Kahlua such
-    /// an error reaches the `pcall` below it with the coroutine still switched, so `pcall` finds its own
-    /// bookkeeping changed and raises that assertion, which nothing catches ([`crate::ErrorKind::Halted`]).
-    /// An error the VM raises (arithmetic, indexing, a call of nil) or any other native raises is handed back
-    /// as upstream hands it back: run against the game's jar, twenty cases split exactly that way.
+    /// Use the game's failure paths when an explicit `error` leaves a resumed coroutine. The saved
+    /// protected continuation determines whether the assertion concerns coroutine identity or frame depth.
+    /// The Java diagnostics also model a logger failure before handback and a null closure on the surviving
+    /// native frame after a tail resume. A coroutine identity failure is [`crate::ErrorKind::Halted`].
     pub coroutine_error_halts: bool,
     /// A read of a key a table lacks is answered by its metatable's read of the same key, and so on up the
     /// chain, before any `__index`: the game's `KahluaTableImpl.rawget`. The VM's reads, `rawget`, the
@@ -56,9 +51,31 @@ pub struct Dialect {
     /// table as its name and identity followed by its entries, "{ k=v, k=v }": the game's `KahluaUtil.tostring`.
     /// Upstream casts a `__tostring` result to a string and writes a table as its name and identity.
     pub tostring_writes_entries: bool,
+    /// Nested functions take their prototype name from the current token's text slot, as in the game's
+    /// `LexState.body` and `FuncState` constructor.
+    pub token_function_names: bool,
+    /// Protected calls report Java exception classes and direct native calls wrap their exceptions, as in
+    /// the game's `KahluaThread.pcall(int)` and `KahluaThread.call(int)`.
+    pub java_error_messages: bool,
 }
 
 impl Dialect {
+    pub(crate) fn compile_source(
+        self,
+        source: &str,
+        name: Option<&str>,
+    ) -> Result<kahlua_compiler::Proto, kahlua_compiler::CompileError> {
+        self.compile_units(&source.encode_utf16().collect::<Vec<_>>(), name)
+    }
+
+    pub(crate) fn compile_units(
+        self,
+        source: &[u16],
+        name: Option<&str>,
+    ) -> Result<kahlua_compiler::Proto, kahlua_compiler::CompileError> {
+        kahlua_compiler::compile_units_with_names(source, name, self.token_function_names)
+    }
+
     /// A number as the state's dialect boxes it: a dialect that boxes zero as positive
     /// (`Dialect::boxed_zero_is_positive`) answers `0.0` where Java computed `-0.0`.
     pub(crate) fn boxed(self, number: f64) -> f64 {
@@ -92,6 +109,7 @@ impl Lua {
         self.vm.heap.nil_key_ignored = dialect.nil_key_ignored;
         self.vm.heap.metatable_reads = dialect.metatable_reads;
         self.vm.heap.typed_table_names = dialect.typed_table_names;
+        self.vm.heap.java_error_messages = dialect.java_error_messages;
     }
 }
 
@@ -112,6 +130,8 @@ mod tests {
                 pairs_snapshot: false,
                 typed_table_names: false,
                 tostring_writes_entries: false,
+                token_function_names: false,
+                java_error_messages: false,
             }
         );
         assert_eq!(Lua::new_bare().dialect(), Dialect::default());

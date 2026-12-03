@@ -20,7 +20,7 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
         ("wipe", "table.wipe", wipe),
     ];
     for &(key, name, function) in functions {
-        lua.register_in(table, key, name, function)?;
+        lua.register_java_native(table, key, name, function, crate::vm::JavaNativeIdentity::TableLib)?;
     }
     lua.set_global("table", Value::Table(table))
 }
@@ -45,13 +45,25 @@ fn table_arg(ctx: &Ctx<'_>, n: usize) -> Result<Option<TableRef>, Error> {
 
 /// A `KahluaTable` method on the table a `TableLib` function was handed. Most of them are static, so the table
 /// is the third slot of their frames.
-fn table_of(table: Option<TableRef>, method: &str) -> Result<TableRef, Error> {
-    table.ok_or_else(|| java::invoke(method, java::Null::Slot(java::STATIC_TABLE)))
+fn table_of(ctx: &Ctx<'_>, table: Option<TableRef>, method: &str, game_name: &'static str) -> Result<TableRef, Error> {
+    table.ok_or_else(|| {
+        java::invoke_with(
+            ctx.dialect(),
+            method,
+            java::Null::NamedSlot(java::STATIC_TABLE, game_name),
+        )
+    })
 }
 
 /// The same for `TableLib`'s two instance methods.
-fn table_in_method(table: Option<TableRef>, method: &str) -> Result<TableRef, Error> {
-    table.ok_or_else(|| java::invoke(method, java::Null::Slot(java::METHOD_TABLE)))
+fn table_in_method(ctx: &Ctx<'_>, table: Option<TableRef>, method: &str) -> Result<TableRef, Error> {
+    table.ok_or_else(|| {
+        java::invoke_with(
+            ctx.dialect(),
+            method,
+            java::Null::NamedSlot(java::METHOD_TABLE, "table"),
+        )
+    })
 }
 
 /// `KahluaUtil.rawTonumber(...).intValue()`. Kahlua reaches through the result without a check, so a value
@@ -61,7 +73,7 @@ fn position_arg(ctx: &Ctx<'_>, n: usize, null: java::Null) -> Result<i32, Error>
     ctx.vm
         .raw_number(ctx.arg(n))
         .map(|number| number as i32)
-        .ok_or_else(|| java::invoke(java::INT_VALUE, null))
+        .ok_or_else(|| java::invoke_with(ctx.dialect(), java::INT_VALUE, null))
 }
 
 /// `KahluaUtil.rawTostring`, appended to a `StringBuffer`: anything but a string or a number
@@ -92,19 +104,20 @@ fn concat(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         Vec::new()
     };
     let first = if nargs >= 3 {
-        position_arg(ctx, 3, java::Null::Slot(java::CONCAT_FIRST))?
+        position_arg(ctx, 3, java::Null::NamedSlot(java::CONCAT_FIRST, "firstDouble"))?
     } else {
         1
     };
     let last = if nargs >= 4 {
-        position_arg(ctx, 4, java::Null::Slot(java::CONCAT_LAST))?
+        position_arg(ctx, 4, java::Null::NamedSlot(java::CONCAT_LAST, "lastDouble"))?
     } else {
-        length(ctx, table_of(table, java::TABLE_LEN)?)?
+        let table = table_of(ctx, table, java::TABLE_LEN, "table")?;
+        length(ctx, table)?
     };
     let mut buffer = Vec::new();
     for index in first..=last {
         ctx.poll_interrupt()?;
-        let table = table_of(table, java::TABLE_RAWGET)?;
+        let table = table_of(ctx, table, java::TABLE_RAWGET, "table")?;
         if index > first {
             buffer.extend_from_slice(&separator);
         }
@@ -122,7 +135,7 @@ fn insert(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     }
     // `TableLib.insert` reads the border before it looks at the argument count, so a nil table fails there
     // whichever form it was called in (TableLib.java:208–220).
-    let table = table_of(table_arg(ctx, 1)?, java::TABLE_LEN)?;
+    let table = table_of(ctx, table_arg(ctx, 1)?, java::TABLE_LEN, "t")?;
     let end = length(ctx, table)? + 1;
     let (position, element) = if ctx.nargs() > 2 {
         (
@@ -146,7 +159,7 @@ fn insert(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 
 fn remove(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     // The border again, read before the argument count as `TableLib.remove` reads it.
-    let table = table_of(get_table(ctx)?, java::TABLE_LEN)?;
+    let table = table_of(ctx, get_table(ctx)?, java::TABLE_LEN, "t")?;
     let end = length(ctx, table)?;
     let position = if ctx.nargs() > 1 {
         position_arg(ctx, 2, java::Null::Result(java::RAW_TONUMBER))?
@@ -204,7 +217,8 @@ fn pairs(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     // the keys when it is made (`Dialect::pairs_snapshot`) keeps them in the cursor's slots, where the collector
     // traces them.
     // A `KahluaArray`, which `table.newarray` makes, has its own live iterator in the game too.
-    let cursor = if ctx.vm.dialect.pairs_snapshot && !ctx.heap().table(table).is_array() {
+    let array = ctx.heap().table(table).is_array();
+    let cursor = if ctx.vm.dialect.pairs_snapshot && !array {
         let keys: Vec<Value> = ctx.heap().table(table).entries().map(|(key, _)| key).collect();
         let cursor = ctx.heap().new_userdata(TableCursor::over_keys())?;
         ctx.heap().set_userdata_slots(cursor, keys)?;
@@ -217,6 +231,11 @@ fn pairs(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         crate::vm::NativeCode::PairsStep,
         &[Value::Table(table), Value::Userdata(cursor)],
     )?;
+    ctx.vm.heap.natives.get_mut(iterator.arena_handle()).java_identity = Some(if array {
+        crate::vm::JavaNativeIdentity::ArrayIterator
+    } else {
+        crate::vm::JavaNativeIdentity::TableIterator
+    });
     ctx.push(Value::Function(iterator))?;
     Ok(Ret::Values(1))
 }
@@ -227,13 +246,14 @@ fn pairs(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 /// once here and `table.ipairs` carries it.
 pub fn register_raw_ipairs(lua: &mut Lua, table: TableRef) -> Result<(), Error> {
     let step = lua.vm.heap.new_native(crate::vm::NativeClosure::ipairs_step())?;
-    lua.register_code_capturing(
+    let native = lua.register_code_capturing(
         table,
         "ipairs",
         "table.ipairs",
         crate::vm::NativeCode::IPairs,
         &[Value::Function(step)],
     )?;
+    lua.vm.heap.natives.get_mut(native.arena_handle()).java_identity = Some(crate::vm::JavaNativeIdentity::TableLib);
     Ok(())
 }
 
@@ -252,14 +272,15 @@ pub fn raw_ipairs(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 }
 
 pub(crate) fn ipairs_step(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+    if ctx.nargs() < 2 {
+        return Err(Error::runtime("Not enough arguments"));
+    }
     let Value::Table(table) = ctx.arg(1) else {
         return Err(Error::runtime("Expected a table"));
     };
     let index = match ctx.arg(2) {
         Value::Number(index) => index,
-        other => {
-            return Err(Error::runtime(format!("Expected a number, got {}", other.type_name())));
-        }
+        _ => return Err(Error::runtime("Expected a number")),
     };
     // `t.rawget(i + 1)`, which reads through the metatable where the dialect does (`Heap::get`).
     let key = Value::Number(index + 1.0);
@@ -289,14 +310,14 @@ pub(crate) fn iterate(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 fn isempty(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     // `isempty` and `wipe` are instance methods of `TableLib`, so their frames hold the table one slot higher
     // than the static ones above.
-    let table = table_in_method(get_table(ctx)?, java::TABLE_IS_EMPTY)?;
+    let table = table_in_method(ctx, get_table(ctx)?, java::TABLE_IS_EMPTY)?;
     let empty = ctx.heap().table(table).is_empty();
     ctx.push(Value::Bool(empty))?;
     Ok(Ret::Values(1))
 }
 
 fn wipe(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
-    let table = table_in_method(get_table(ctx)?, java::TABLE_WIPE)?;
+    let table = table_in_method(ctx, get_table(ctx)?, java::TABLE_WIPE)?;
     let keys: Vec<Value> = ctx.heap().table(table).entries().map(|(key, _)| key).collect();
     for key in keys {
         ctx.heap().rawset(table, key, Value::Nil)?;

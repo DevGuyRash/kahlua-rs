@@ -1,6 +1,6 @@
 use kahlua_compiler::{Constant, Proto, opcode::*};
 
-use super::{LoadedProto, LuaClosure, UpValue, Vm};
+use super::{LoadedProto, LuaClosure, ProtoData, UpValue, Vm};
 use crate::{
     Error, FnRef, TableRef, Value,
     value::{ProtoRef, UpRef},
@@ -13,14 +13,18 @@ impl Vm {
         env: TableRef,
         upvalues: Box<[UpRef]>,
     ) -> Result<FnRef, Error> {
-        let closure = LuaClosure { proto, env, upvalues };
+        let closure = LuaClosure {
+            proto,
+            env,
+            upvalues,
+            debug_name: None,
+        };
         let bytes = closure.allocation_size();
         self.heap.new_closure(closure, bytes)
     }
 
     pub(crate) fn load_proto(&mut self, proto: &Proto, chunk_name: &str, env: TableRef) -> Result<FnRef, Error> {
-        // Every function of a chunk carries the same `Prototype.name` in Kahlua, so a stack trace
-        // never mixes two names within one chunk.
+        // Upstream uses the chunk name for every nested function. The game stores each token name separately.
         let name: Option<std::sync::Arc<str>> = (!chunk_name.is_empty()).then(|| chunk_name.into());
         let mut seen = std::collections::HashMap::new();
         let mut pending = vec![(proto, 0)];
@@ -49,25 +53,28 @@ impl Vm {
                 })
                 .collect::<Result<Box<[_]>, Error>>()?;
             let loaded = LoadedProto {
-                source: name.clone().unwrap_or_else(|| current.source.clone()),
-                code: super::decode::Program::load(current, &constants, self.heap.limit.is_some()),
-                constants,
-                constant_return: constant_return(current),
-                numeric_plans: if self.heap.limit.is_none() {
-                    super::numeric::compile(current, self.dialect)
-                } else {
-                    Box::default()
+                display: current.name.clone(),
+                data: ProtoData {
+                    source: name.clone().unwrap_or_else(|| current.source.clone()),
+                    code: super::decode::Program::load(current, &constants, self.heap.limit.is_some()),
+                    constants,
+                    constant_return: constant_return(current),
+                    numeric_plans: if self.heap.limit.is_none() {
+                        super::numeric::compile(current, self.dialect)
+                    } else {
+                        Box::default()
+                    },
+                    children: current
+                        .protos
+                        .iter()
+                        .map(|child| seen[&std::ptr::from_ref(child.as_ref())])
+                        .collect(),
+                    lines: current.lines.clone().into_boxed_slice(),
+                    params: current.num_params.into(),
+                    vararg: current.is_vararg,
+                    registers: current.max_stack_size.into(),
+                    upvalues: current.num_upvalues.into(),
                 },
-                children: current
-                    .protos
-                    .iter()
-                    .map(|child| seen[&std::ptr::from_ref(child.as_ref())])
-                    .collect(),
-                lines: current.lines.clone().into_boxed_slice(),
-                params: current.num_params.into(),
-                vararg: current.is_vararg,
-                registers: current.max_stack_size.into(),
-                upvalues: current.num_upvalues.into(),
             };
             let bytes = loaded.allocation_size();
             let reference = self.heap.new_proto(loaded, bytes)?;

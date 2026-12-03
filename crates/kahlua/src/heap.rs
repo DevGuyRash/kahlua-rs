@@ -5,7 +5,7 @@ use crate::{
     string::Interner,
     table::BadSet,
     value::{CoRef, ProtoRef, UpRef},
-    vm::{Coroutine, LoadedProto, LuaClosure, NativeClosure, UpValue},
+    vm::{Coroutine, LoadedProto, LuaClosure, NativeClosure, ProtoData, UpValue},
 };
 
 pub const OUT_OF_MEMORY: &str = "not enough memory";
@@ -123,13 +123,17 @@ impl<T> Arena<T> {
     }
 
     pub fn sweep(&mut self, payload_size: impl Fn(&T) -> usize) -> usize {
+        self.sweep_charged(Self::SLOT_BYTES, payload_size)
+    }
+
+    pub(crate) fn sweep_charged(&mut self, slot_bytes: usize, payload_size: impl Fn(&T) -> usize) -> usize {
         let mut freed = 0;
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if std::mem::take(&mut slot.marked) {
                 continue;
             }
             if let Some(value) = slot.value.take() {
-                freed += size_of::<Slot<T>>() + payload_size(&value);
+                freed += slot_bytes + payload_size(&value);
                 slot.next_free = self.free.replace(index as u32);
                 self.len -= 1;
                 #[cfg(debug_assertions)]
@@ -210,6 +214,7 @@ pub struct Heap {
     pub(crate) metatable_reads: bool,
     /// `Dialect::typed_table_names`, kept here because a table is turned into text here.
     pub(crate) typed_table_names: bool,
+    pub(crate) java_error_messages: bool,
 }
 
 macro_rules! arena_alloc {
@@ -344,15 +349,20 @@ impl Heap {
     /// The name a table gives itself in text: its `Type` field when that is a string and the dialect names
     /// tables so (`Dialect::typed_table_names`, the game's `KahluaTableImpl.toString`, which reads it with
     /// `rawget`), else "table".
-    pub(crate) fn table_name(&self, table: TableRef) -> String {
-        if self.typed_table_names {
-            if let Some(key) = self.find_string("Type") {
-                if let Ok(Value::Str(name)) = self.get(table, Value::Str(key)) {
-                    return self.string(name).to_utf8_lossy();
-                }
-            }
+    fn table_type_name(&self, table: TableRef) -> Option<StrRef> {
+        if !self.typed_table_names {
+            return None;
         }
-        "table".to_owned()
+        let key = self.find_string("Type")?;
+        match self.get(table, Value::Str(key)) {
+            Ok(Value::Str(name)) => Some(name),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn table_name(&self, table: TableRef) -> String {
+        self.table_type_name(table)
+            .map_or_else(|| "table".to_owned(), |name| self.string(name).to_utf8_lossy())
     }
 
     /// `#table` as Kahlua answers it: `KahluaUtil.len(table, 0, 2 * size)`, the border search over the
@@ -400,10 +410,11 @@ impl Heap {
             // (`Dialect::nil_key_ignored`) answers as though it had happened.
             Err(BadSet::NilKey) if self.nil_key_ignored => Ok(()),
             Err(BadSet::NilKey) => Err(Error::runtime("table index is nil")),
-            Err(BadSet::InvalidKey) => Err(Error::runtime(format!(
-                "Invalid table key: {}",
-                self.java_string(key, false)
-            ))),
+            Err(BadSet::InvalidKey) => {
+                let mut message: Vec<_> = "Invalid table key: ".encode_utf16().collect();
+                self.append_java_units(&mut message, key, false);
+                Err(Error::runtime_units(message).project_to_host())
+            }
             Err(BadSet::IndexOutOfRange(index)) => Err(Error::runtime(format!("Index out of range: {index}"))),
             Err(BadSet::OutOfMemory) => Err(out_of_memory()),
         }
@@ -424,31 +435,79 @@ impl Heap {
             // `KahluaTableImpl` prints "table 0x" and its identity hash in decimal.
             Value::Table(t) if self.table(t).is_array() => format!("se.krka.kahlua.vm.KahluaArray@{:x}", t.index),
             Value::Table(t) => format!("{} 0x{}", self.table_name(t), t.index),
-            Value::Function(f) if f.is_native() => self.native(f).name().to_owned(),
-            Value::Function(f) => {
-                let proto = self.protos.get(self.closure(f).proto.into());
-                if let Some(line) = proto.lines.first() {
-                    format!("function {}:{line}", proto.source)
-                } else {
-                    format!("function[{}]", f.index)
-                }
-            }
+            Value::Function(f) if f.is_native() => self.java_native_name(f).into_owned(),
+            Value::Function(_) => String::from_utf16_lossy(&self.java_units(value, lua_nil)),
             Value::Thread(t) => format!("se.krka.kahlua.vm.Coroutine@{:x}", t.index),
             // `KahluaThread.pcall`'s fourth result is the Java exception itself, and
             // `Throwable.toString()` is "<class>: <getMessage()>". `KahluaException` carries the
-            // value `error` raised and answers its `toString` ("nil" for none); everything else
-            // Kahlua raises is a `RuntimeException` over a message.
-            Value::Userdata(u) => match self.userdata::<Error>(u) {
-                Some(error) => match &error.message {
-                    Some(message) => format!("java.lang.RuntimeException: {message}"),
-                    None => format!(
-                        "se.krka.kahlua.vm.KahluaException: {}",
-                        self.java_string(error.value, true)
-                    ),
-                },
-                None => format!("userdata 0x{}", u.index),
-            },
+            // value `error` raised and answers its `toString` ("nil" for none).
+            Value::Userdata(_) => String::from_utf16_lossy(&self.java_units(value, lua_nil)),
         }
+    }
+
+    /// The Java string that Lua sees. Decode it only when handing text to a Rust host.
+    pub(crate) fn java_units(&self, value: Value, lua_nil: bool) -> Vec<u16> {
+        let mut units = Vec::new();
+        self.append_java_units(&mut units, value, lua_nil);
+        units
+    }
+
+    pub(crate) fn append_java_units(&self, units: &mut Vec<u16>, value: Value, lua_nil: bool) {
+        match value {
+            Value::Str(text) => units.extend(self.string(text).units()),
+            Value::Function(f) if !f.is_native() => {
+                let proto = self.protos.get(self.closure(f).proto.into());
+                if let Some(line) = proto.lines.first() {
+                    units.extend("function ".encode_utf16());
+                    proto.append_name(units, "null");
+                    units.extend(format!(":{line}").encode_utf16());
+                } else {
+                    units.extend(format!("function[{}]", f.index).encode_utf16());
+                }
+            }
+            Value::Table(table) if self.typed_table_names && !self.table(table).is_array() => {
+                if let Some(name) = self.table_type_name(table) {
+                    units.extend(self.string(name).units());
+                } else {
+                    units.extend("table".encode_utf16());
+                }
+                units.extend(format!(" 0x{}", table.index).encode_utf16());
+            }
+            Value::Userdata(user) => {
+                if let Some(error) = self.userdata::<Error>(user) {
+                    units.extend(error.exception.name().encode_utf16());
+                    units.extend(": ".encode_utf16());
+                    self.append_error_message(units, error);
+                } else {
+                    units.extend(format!("userdata 0x{}", user.index).encode_utf16());
+                }
+            }
+            _ => units.extend(self.java_string(value, lua_nil).encode_utf16()),
+        }
+    }
+
+    pub(crate) fn append_error_message(&self, units: &mut Vec<u16>, error: &Error) {
+        match (error.message_units(), &error.message) {
+            (Some(message), _) => units.extend_from_slice(message),
+            (_, Some(message)) => units.extend(message.encode_utf16()),
+            _ => self.append_java_units(units, error.value, true),
+        }
+    }
+
+    pub(crate) fn java_native_name(&self, function: FnRef) -> std::borrow::Cow<'_, str> {
+        let native = self.native(function);
+        if self.java_error_messages {
+            if let Some(identity) = native.java_identity.filter(|identity| identity.uses_object_identity()) {
+                // The live Rust slot identifies the object. The synthetic class's address is JVM-specific.
+                let lambda = if matches!(identity, crate::vm::JavaNativeIdentity::IPairsIterator) {
+                    "/0x0"
+                } else {
+                    ""
+                };
+                return format!("{}{lambda}@{:x}", identity.class(), function.arena_handle().index).into();
+            }
+        }
+        native.name().into()
     }
 
     pub fn set_metatable(&mut self, table: TableRef, metatable: Option<TableRef>) {
@@ -528,13 +587,26 @@ impl Heap {
         Ok(())
     }
 
-    arena_alloc!(new_proto, protos, LoadedProto, ProtoRef);
-    arena_alloc!(new_closure, closures, LuaClosure, FnRef);
+    pub(crate) const PROTO_SLOT_BYTES: usize = Arena::<ProtoData>::SLOT_BYTES;
+    pub(crate) const CLOSURE_SLOT_BYTES: usize = Arena::<(ProtoRef, TableRef, Box<[UpRef]>)>::SLOT_BYTES;
+
+    pub(crate) fn new_proto(&mut self, proto: LoadedProto, payload: usize) -> Result<ProtoRef, Error> {
+        self.charge(Self::PROTO_SLOT_BYTES + payload)?;
+        Ok(self.protos.insert(proto).into())
+    }
+
+    pub(crate) fn new_closure(&mut self, closure: LuaClosure, payload: usize) -> Result<FnRef, Error> {
+        self.charge(Self::CLOSURE_SLOT_BYTES + payload)?;
+        Ok(self.closures.insert(closure).into())
+    }
     arena_alloc!(new_coroutine, coroutines, Coroutine, CoRef);
     arena_alloc!(new_upvalue, upvalues, UpValue, UpRef);
 
+    pub(crate) const NATIVE_SLOT_BYTES: usize =
+        Arena::<(crate::vm::NativeCode, Option<Box<str>>, Box<[Value]>)>::SLOT_BYTES;
+
     pub(crate) fn new_native(&mut self, native: NativeClosure) -> Result<FnRef, Error> {
-        self.charge(size_of::<Slot<NativeClosure>>() + native.allocation_size())?;
+        self.charge(Self::NATIVE_SLOT_BYTES + native.allocation_size())?;
         Ok(self.natives.insert_native(native))
     }
 
@@ -551,6 +623,40 @@ impl Heap {
 mod tests {
     use super::*;
     use crate::Lua;
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    #[test]
+    fn caught_exception_charges_the_original_payload_and_utf8_lengths() {
+        let source = "return pcall(function() local t; return t[string.char(233)] end)";
+        for (dialect, message, traceback) in [
+            (
+                crate::Dialect::default(),
+                "attempted index of non-table: null",
+                "at charge.lua:1\n",
+            ),
+            (
+                crate::Dialect {
+                    token_function_names: true,
+                    java_error_messages: true,
+                    ..Default::default()
+                },
+                "attempted index: é of non-table: null",
+                "at pcall:1\n",
+            ),
+        ] {
+            let mut lua = Lua::new_bare();
+            lua.set_dialect(dialect);
+            let root = lua.load(source, "charge.lua").unwrap();
+            let values = lua.call(root, &[]).unwrap();
+            assert_eq!(values.len(), 4);
+            let Value::Userdata(exception) = values[3] else {
+                panic!("expected exception userdata, got {:?}", values[3]);
+            };
+            let userdata = lua.heap().userdata.get(exception.into());
+            // The pre-diagnostics 64-bit Error payload is 120 bytes.
+            assert_eq!(userdata.bytes, 120 + 16 + message.len() + traceback.len());
+        }
+    }
 
     #[test]
     fn memory_limit_rejects_growth_without_changing_the_table() {

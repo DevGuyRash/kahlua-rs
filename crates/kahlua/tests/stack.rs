@@ -48,6 +48,7 @@ fn field(lua: &mut Lua, table: Value, name: &str) -> Value {
 /// `descend(...)` with the function itself as the argument.
 fn caller() -> Proto {
     Proto {
+        name: Default::default(),
         source: "stack".into(),
         line_defined: 0,
         last_line_defined: 0,

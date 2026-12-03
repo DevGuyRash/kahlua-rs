@@ -96,6 +96,7 @@ impl Vm {
                     let closure = heap.closure(reference);
                     gray.extend([Edge::Proto(closure.proto), Edge::Value(Value::Table(closure.env))]);
                     gray.extend(closure.upvalues.iter().copied().map(Edge::Upvalue));
+                    gray.extend(closure.debug_name.map(|name| Edge::Value(Value::Str(name))));
                 }
                 Edge::Value(Value::Thread(reference)) if heap.coroutines.mark(reference.into()) => {
                     let co = if reference == self.current {
@@ -138,12 +139,19 @@ impl Vm {
 
         heap.bytes -= heap.strings.sweep(crate::LuaStr::payload_size)
             + heap.tables.sweep(crate::Table::allocation_size)
-            + heap.closures.sweep(crate::vm::LuaClosure::allocation_size)
-            + heap.natives.sweep(crate::vm::NativeClosure::allocation_size)
+            + heap
+                .closures
+                .sweep_charged(crate::Heap::CLOSURE_SLOT_BYTES, crate::vm::LuaClosure::allocation_size)
+            + heap.natives.sweep_charged(
+                crate::Heap::NATIVE_SLOT_BYTES,
+                crate::vm::NativeClosure::allocation_size,
+            )
             + heap.upvalues.sweep(|_| 0)
             + heap.coroutines.sweep(crate::vm::Coroutine::allocation_size)
             + heap.userdata.sweep(|user| user.bytes)
-            + heap.protos.sweep(crate::vm::LoadedProto::allocation_size);
+            + heap
+                .protos
+                .sweep_charged(crate::Heap::PROTO_SLOT_BYTES, crate::vm::LoadedProto::allocation_size);
         heap.interner.sweep(&heap.strings);
         heap.allocated = 0;
         self.collect_requested = false;
@@ -216,6 +224,30 @@ mod tests {
         lua.heap_mut().rawset(registry, Value::Str(alive), Value::Nil).unwrap();
         lua.gc_collect();
         assert_eq!(lua.heap().table(table).len(), 0);
+    }
+
+    #[test]
+    fn closure_keeps_its_global_name_after_the_key_and_setter_are_collected() {
+        let mut lua = Lua::new_bare();
+        lua.set_dialect(crate::Dialect {
+            java_error_messages: true,
+            ..Default::default()
+        });
+        let called = lua.load("return {} + 1", "body.lua").unwrap();
+        let pin = lua.pin(called);
+        let setter = lua.load("last_alias = ...", "setter.lua").unwrap();
+        lua.call(setter, &[called]).unwrap();
+        let name = lua.heap().find_string("last_alias").unwrap();
+        lua.set_global("last_alias", Value::Nil).unwrap();
+        lua.gc_collect();
+        assert_eq!(lua.heap().find_string("last_alias"), Some(name));
+        assert_eq!(
+            lua.call(called, &[]).unwrap_err().message.as_deref(),
+            Some("__add not defined for operands in last_alias java.lang.RuntimeException")
+        );
+        lua.unpin(pin);
+        lua.gc_collect();
+        assert_eq!(lua.heap().find_string("last_alias"), None);
     }
 
     #[test]

@@ -1,0 +1,8 @@
+REFERENCE ERROR Internal Kahlua error - coroutine changed in pcall
+at null:1
+at error
+at wrap_helper:141
+at pcall:4
+at pcall
+at coroutinewrappedlogger.lua:2
+

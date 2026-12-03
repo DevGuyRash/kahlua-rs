@@ -1,0 +1,1 @@
+coroutinechildtail	false	Cannot read field "prototype" because "<local2>" is null

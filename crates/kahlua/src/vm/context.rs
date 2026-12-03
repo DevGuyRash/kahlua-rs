@@ -162,23 +162,30 @@ impl Ctx<'_> {
     }
 
     pub fn call(&mut self, function: Value, args: &[Value]) -> Result<Vec<Value>, Error> {
-        self.vm.call_boundary(function, args)
+        self.vm.call_boundary(function, args).map_err(Error::project_to_host)
     }
 
     /// `object[key]` as the VM reads it, `__index` included. A metamethod runs Lua, which can collect: keep
     /// any heap reference needed afterwards on the Lua stack.
     pub fn index(&mut self, object: Value, key: Value) -> Result<Value, Error> {
-        match self.vm.find_index(object, key)? {
+        match self.vm.find_index(object, key).map_err(Error::project_to_host)? {
             Lookup::Value(value) => Ok(value),
-            Lookup::Call(fun) => self.call_meta(fun, [object, key, Value::Nil]),
+            Lookup::Call(fun) => self
+                .call_meta(fun, [object, key, Value::Nil])
+                .map_err(Error::project_to_host),
         }
     }
 
     /// `object[key] = value` as the VM assigns it, `__newindex` included. A metamethod runs Lua, which can
     /// collect: keep any heap reference needed afterwards on the Lua stack.
     pub fn set_index(&mut self, object: Value, key: Value, value: Value) -> Result<(), Error> {
-        if let Some(fun) = self.vm.find_newindex(object, key, value)? {
-            self.call_meta(fun, [object, key, value])?;
+        if let Some(fun) = self
+            .vm
+            .find_newindex(object, key, value)
+            .map_err(Error::project_to_host)?
+        {
+            self.call_meta(fun, [object, key, value])
+                .map_err(Error::project_to_host)?;
         }
         Ok(())
     }
@@ -192,10 +199,12 @@ impl Ctx<'_> {
     /// `tostring(value)`, `__tostring` included. A metamethod runs Lua, which can collect: keep any heap
     /// reference needed afterwards on the Lua stack.
     pub fn tostring(&mut self, value: Value) -> Result<StrRef, Error> {
-        self.tostring_value(value).and_then(|value| match value {
-            Value::Str(s) => Ok(s),
-            _ => Err(Error::runtime("expected a string")),
-        })
+        self.tostring_value(value)
+            .map_err(Error::project_to_host)
+            .and_then(|value| match value {
+                Value::Str(s) => Ok(s),
+                _ => Err(Error::runtime("expected a string")),
+            })
     }
 
     pub(crate) fn tostring_value(&mut self, value: Value) -> Result<Value, Error> {
@@ -222,7 +231,8 @@ impl Ctx<'_> {
                     }
                     return Err(self.vm.cast_error(result, crate::java::class::STRING));
                 }
-                self.vm.heap.java_string(value, true)
+                let units = self.vm.heap.java_units(value, true);
+                return self.heap().intern_units(&units).map(Value::Str);
             }
         };
         self.heap().intern(&fallback).map(Value::Str)
@@ -246,12 +256,12 @@ impl Ctx<'_> {
             return self.java_text(result);
         }
         let Value::Table(table) = value else {
-            let text = self.vm.heap.java_string(value, true);
-            return self.heap().intern(&text).map(Value::Str);
+            let text = self.vm.heap.java_units(value, true);
+            return self.heap().intern_units(&text).map(Value::Str);
         };
         // The name first and the keys after it, as `KahluaUtil.tostring` calls `tableToString` before it takes
         // the table's iterator: a name lookup that runs Lua can add an entry, and the game lists it.
-        let mut text: Vec<u16> = self.table_text(table)?.encode_utf16().collect();
+        let mut text = self.table_text(table)?;
         let keys: Vec<Value> = self.heap().table(table).entries().map(|(key, _)| key).collect();
         // What is anchored on the stack while the entries are written comes off again, whatever happens, so
         // a caller of `Ctx::tostring` finds its own result area as it left it.
@@ -290,7 +300,7 @@ impl Ctx<'_> {
     /// A key or value in a table's entries: a table as its name and identity, anything else as `tostring`.
     fn entry_text(&mut self, text: &mut Vec<u16>, value: Value) -> Result<(), Error> {
         if let Value::Table(table) = value {
-            text.extend(self.table_text(table)?.encode_utf16());
+            text.extend(self.table_text(table)?);
             return Ok(());
         }
         let Value::Str(string) = self.tostring_value(value)? else {
@@ -302,13 +312,14 @@ impl Ctx<'_> {
 
     /// `KahluaUtil.tableToString`: a table's name, its `Type` read as the VM reads a field (`__index` and all)
     /// when that is a string, else "table", then its identity.
-    fn table_text(&mut self, table: TableRef) -> Result<String, Error> {
+    fn table_text(&mut self, table: TableRef) -> Result<Vec<u16>, Error> {
         let key = Value::Str(self.heap().intern("Type")?);
-        let name = match self.index(Value::Table(table), key)? {
-            Value::Str(name) => self.vm.heap.string(name).to_utf8_lossy(),
-            _ => "table".to_owned(),
+        let mut text: Vec<u16> = match self.index(Value::Table(table), key)? {
+            Value::Str(name) => self.vm.heap.string(name).units().collect(),
+            _ => "table".encode_utf16().collect(),
         };
-        Ok(format!("{name} 0x{}", table.index))
+        text.extend(format!(" 0x{}", table.index).encode_utf16());
+        Ok(text)
     }
 
     /// What `String.valueOf` makes of a value a `tostring` method returned: a string as itself, nil as "null",
@@ -317,8 +328,8 @@ impl Ctx<'_> {
         if let Value::Str(_) = value {
             return Ok(value);
         }
-        let text = self.vm.heap.java_string(value, false);
-        self.heap().intern(&text).map(Value::Str)
+        let text = self.vm.heap.java_units(value, false);
+        self.heap().intern_units(&text).map(Value::Str)
     }
 
     /// Fails with [`crate::ErrorKind::Interrupt`] once the host has raised the interrupt flag. The interpreter
@@ -338,7 +349,7 @@ impl Ctx<'_> {
     pub fn require_arg(&self, n: usize, function: &str) -> Result<Value, Error> {
         let value = self.arg(n);
         if value.is_nil() {
-            Err(Error::runtime(format!("missing argument #{n}to '{function}'")))
+            Err(self.vm.missing_argument(n, function))
         } else {
             Ok(value)
         }

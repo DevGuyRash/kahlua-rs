@@ -230,6 +230,9 @@ impl Lexer {
 
     /// `LexState.lexerror`: `chunk:line: message` plus `` near `token` `` unless `token` is 0.
     pub(crate) fn lexerror(&self, msg: &str, token: i32) -> CompileError {
+        if token >= FIRST_RESERVED + LUAX_TOKENS.len() as i32 {
+            return CompileError::token_index(token - FIRST_RESERVED, LUAX_TOKENS.len());
+        }
         let message = if token != 0 {
             format!(
                 "{}:{}: {} near `{}`",
@@ -548,32 +551,25 @@ impl Lexer {
         }
     }
 
-    /// Scan one token with its semantic information.
-    fn lex(&mut self) -> Result<Token, CompileError> {
-        let mut token = Token {
-            token: TK_EOS,
-            r: 0.0,
-            ts: None,
-        };
-        token.token = self.llex(&mut token)?;
-        Ok(token)
-    }
-
     pub(crate) fn next(&mut self) -> Result<(), CompileError> {
         self.lastline = self.linenumber;
         if self.lookahead.token != TK_EOS {
             // is there a look-ahead token?
-            self.t = std::mem::take(&mut self.lookahead); // use this one
+            self.t = self.lookahead.clone(); // Token.set copies both semantic slots
             self.lookahead.token = TK_EOS; // and discharge it
         } else {
-            self.t = self.lex()?;
+            let mut token = std::mem::take(&mut self.t);
+            token.token = self.llex(&mut token)?;
+            self.t = token;
         }
         Ok(())
     }
 
     pub(crate) fn lookahead(&mut self) -> Result<(), CompileError> {
         debug_assert!(self.lookahead.token == TK_EOS);
-        self.lookahead = self.lex()?;
+        let mut token = std::mem::take(&mut self.lookahead);
+        token.token = self.llex(&mut token)?;
+        self.lookahead = token;
         Ok(())
     }
 }

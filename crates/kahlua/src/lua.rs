@@ -146,7 +146,7 @@ impl Lua {
     /// Compile `source` as Kahlua's `LuaCompiler.loadstring(source, chunk_name, globals)` does, into a function whose
     /// environment is the globals table.
     pub fn load(&mut self, source: &str, chunk_name: &str) -> Result<Value, Error> {
-        match kahlua_compiler::compile(source, chunk_name) {
+        match self.dialect().compile_source(source, Some(chunk_name)) {
             Ok(proto) => self.load_proto(proto, chunk_name),
             Err(compile) => Err(self.syntax_error(compile)),
         }
@@ -155,7 +155,7 @@ impl Lua {
     /// Compile `source` as `LuaCompiler.loadstring(source, globals)` does, with no name of its own:
     /// the chunk is named `stdin`, and a compile error is positioned by the source's own text.
     pub fn load_anonymous(&mut self, source: &str) -> Result<Value, Error> {
-        match kahlua_compiler::compile_anonymous(source) {
+        match self.dialect().compile_source(source, None) {
             Ok(proto) => self.load_proto(proto, "stdin"),
             Err(compile) => Err(self.syntax_error(compile)),
         }
@@ -280,6 +280,30 @@ impl Lua {
 
     pub fn register_in(&mut self, table: TableRef, key: &str, name: &str, function: NativeFn) -> Result<FnRef, Error> {
         self.register_code(table, key, name, NativeCode::Host(function))
+    }
+
+    pub(crate) fn register_java_native(
+        &mut self,
+        table: TableRef,
+        key: &str,
+        name: &str,
+        function: NativeFn,
+        identity: crate::vm::JavaNativeIdentity,
+    ) -> Result<FnRef, Error> {
+        self.register_java_code(table, key, name, NativeCode::Host(function), identity)
+    }
+
+    pub(crate) fn register_java_code(
+        &mut self,
+        table: TableRef,
+        key: &str,
+        name: &str,
+        code: NativeCode,
+        identity: crate::vm::JavaNativeIdentity,
+    ) -> Result<FnRef, Error> {
+        let native = self.register_code(table, key, name, code)?;
+        self.vm.heap.natives.get_mut(native.arena_handle()).java_identity = Some(identity);
+        Ok(native)
     }
 
     pub(crate) fn register_code(

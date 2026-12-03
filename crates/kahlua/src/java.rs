@@ -20,7 +20,7 @@
 //! Note that a null never fails a cast in Java: `(KahluaTable) null` is a null. So a nil argument is not a cast
 //! error but reaches the first method the library calls on it, and each site names that method here.
 
-use crate::Error;
+use crate::{Dialect, Error, error::JavaException};
 
 /// A class Kahlua casts to or from, as the JVM names it.
 pub(crate) mod class {
@@ -54,6 +54,8 @@ pub(crate) enum Null {
     Slot(&'static str),
     /// The call whose result was null.
     Result(&'static str),
+    /// A slot with a name in the game's local-variable table.
+    NamedSlot(&'static str, &'static str),
 }
 
 /// The first parameter of a static method, which is how `KahluaUtil.fromDouble(Object)` holds its argument.
@@ -97,27 +99,38 @@ pub(crate) fn cast(from: &str, to: &str) -> String {
 
 /// The `NullPointerException` JEP 358 writes when `method` was to be called on a null from `null`.
 pub(crate) fn invoke(method: &str, null: Null) -> Error {
+    invoke_with(Dialect::default(), method, null)
+}
+
+pub(crate) fn invoke_with(dialect: Dialect, method: &str, null: Null) -> Error {
     let because = match null {
         Null::Slot(slot) => format!("\"{slot}\""),
+        Null::NamedSlot(upstream, game) => {
+            let slot = if dialect.java_error_messages { game } else { upstream };
+            format!("\"{slot}\"")
+        }
         Null::Result(call) => format!("the return value of \"{call}\""),
     };
-    Error::runtime(format!("Cannot invoke \"{method}\" because {because} is null"))
+    Error::java(
+        JavaException::NullPointer,
+        format!("Cannot invoke \"{method}\" because {because} is null"),
+    )
 }
 
 /// `KahluaUtil.fromDouble(null)`: `((Double) o).doubleValue()` on a null, which is where a library lands when
 /// a number it needs is missing or a table field holds none.
-pub(crate) fn from_double_null() -> Error {
-    invoke(DOUBLE_VALUE, Null::Slot(PARAMETER1))
+pub(crate) fn from_double_null(dialect: Dialect) -> Error {
+    invoke_with(dialect, DOUBLE_VALUE, Null::NamedSlot(PARAMETER1, "o"))
 }
 
 /// `KahluaUtil.tonumber(null, radix)`: at radix 10 the string goes to `Double.valueOf` and on into
 /// `FloatingDecimal.readJavaFormatString`; at any other radix `Integer.parseInt` refuses it and the
 /// `NumberFormatException` handler calls `toLowerCase` on the same null.
-pub(crate) fn tonumber_null(radix: i32) -> Error {
+pub(crate) fn tonumber_null(dialect: Dialect, radix: i32) -> Error {
     if radix == 10 {
         invoke(STRING_LENGTH, Null::Slot(FLOATING_DECIMAL_IN))
     } else {
-        invoke(STRING_LOWER, Null::Slot(PARAMETER1))
+        invoke_with(dialect, STRING_LOWER, Null::NamedSlot(PARAMETER1, "s"))
     }
 }
 
@@ -180,7 +193,7 @@ mod tests {
     fn a_null_message_names_the_method_and_where_the_null_came_from() {
         // `select("x", "a")`, `string.rep("x")`, `os.time({})`, `for _ = 1, nil do end`.
         assert_eq!(
-            from_double_null().message.as_deref(),
+            from_double_null(Dialect::default()).message.as_deref(),
             Some("Cannot invoke \"java.lang.Double.doubleValue()\" because \"<parameter1>\" is null")
         );
         // `table.insert({}, "x", 1)`, `table.remove({1}, "x")`.
@@ -193,11 +206,11 @@ mod tests {
         );
         // `tonumber(nil, 10)` and `tonumber(nil, 16)`.
         assert_eq!(
-            tonumber_null(10).message.as_deref(),
+            tonumber_null(Dialect::default(), 10).message.as_deref(),
             Some("Cannot invoke \"String.length()\" because \"in\" is null")
         );
         assert_eq!(
-            tonumber_null(16).message.as_deref(),
+            tonumber_null(Dialect::default(), 16).message.as_deref(),
             Some("Cannot invoke \"String.toLowerCase()\" because \"<parameter1>\" is null")
         );
         // `unpack(nil)` and `table.concat(nil)`.

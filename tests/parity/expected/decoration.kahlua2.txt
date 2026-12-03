@@ -71,3 +71,44 @@ comparator	false	__add not defined for operands
 metamethod	false	__add not defined for operands
 coroutine body	false	__add not defined for operands
 loaded chunk	false	__add not defined for operands
+name declared local	false	class se.krka.kahlua.vm.LuaClosure cannot be cast to class java.lang.String (se.krka.kahlua.vm.LuaClosure is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+name dotted method	false	class se.krka.kahlua.vm.LuaClosure cannot be cast to class java.lang.String (se.krka.kahlua.vm.LuaClosure is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+name before assignment	false	class se.krka.kahlua.vm.LuaClosure cannot be cast to class java.lang.String (se.krka.kahlua.vm.LuaClosure is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+name before argument	false	class se.krka.kahlua.vm.LuaClosure cannot be cast to class java.lang.String (se.krka.kahlua.vm.LuaClosure is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+name without token	false	class se.krka.kahlua.vm.LuaClosure cannot be cast to class java.lang.String (se.krka.kahlua.vm.LuaClosure is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+name from empty string	false	class se.krka.kahlua.vm.LuaClosure cannot be cast to class java.lang.String (se.krka.kahlua.vm.LuaClosure is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+name after lookahead	false	class se.krka.kahlua.vm.LuaClosure cannot be cast to class java.lang.String (se.krka.kahlua.vm.LuaClosure is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+name reset by lookahead	false	class se.krka.kahlua.vm.LuaClosure cannot be cast to class java.lang.String (se.krka.kahlua.vm.LuaClosure is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+named frame trace	false	at decoration.lua:300\n
+dynamic global alias	false	__add not defined for operands	at decoration.lua:306\n
+opcode error value	false	table	true	<table>	prefix\nat error\nat decoration.lua:317\n
+direct error value	false	table	true	<table>	prefix\nat error\n
+tail call nil	false	Tried to call nil
+tail call number	false	Object 5.0 did not have __call metatable set
+opcode pattern failure	false	unbalanced pattern
+native table.remove nil	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "<local2>" is null
+native table.isempty nil	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.isEmpty()" because "<local3>" is null
+native table.wipe nil	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.wipe()" because "<local3>" is null
+native rawget nil	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.rawget(Object)" because "<local3>" is null
+native rawset nil	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.rawset(Object, Object)" because "<local3>" is null
+native tonumber nil radix	false	Cannot invoke "String.toLowerCase()" because "<parameter1>" is null
+native bytecodeloader no package	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.rawget(Object)" because "<local3>" is null
+native bytecodeloader no classpath	false	Cannot invoke "String.length()" because "<local4>" is null
+nil call global alias	false	Tried to call nil	at decoration.lua:363\n
+wrapped surrogate	55296
+index surrogate	102
+trace name surrogate	55296
+message name surrogate
+closure name surrogate	false	class se.krka.kahlua.vm.LuaClosure cannot be cast to class java.lang.String (se.krka.kahlua.vm.LuaClosure is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+LuaCompiler object	false	class se.krka.kahlua.luaj.compiler.LuaCompiler cannot be cast to class java.lang.String (se.krka.kahlua.luaj.compiler.LuaCompiler is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+OsLib date object	false	class se.krka.kahlua.stdlib.OsLib cannot be cast to class java.lang.String (se.krka.kahlua.stdlib.OsLib is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+OsLib time object	false	class se.krka.kahlua.stdlib.OsLib cannot be cast to class java.lang.String (se.krka.kahlua.stdlib.OsLib is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+distinct native identities	false
+table iterator object	false	class se.krka.kahlua.j2se.KahluaTableImpl$1 cannot be cast to class java.lang.String (se.krka.kahlua.j2se.KahluaTableImpl$1 is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+array iterator object	false	class se.krka.kahlua.vm.KahluaArray$1 cannot be cast to class java.lang.String (se.krka.kahlua.vm.KahluaArray$1 is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')
+tail resume under pcall	false	Cannot read field "prototype" because "<local2>" is null	
+require smart quote	false	Index 7963 out of bounds for length 31
+loadstring smart quote	nil	Index 7963 out of bounds for length 31
+loadstring BOM	nil	Index 65022 out of bounds for length 31
+loadstring nonbreaking space	nil	invalid.lua:1: unexpected symbol near ` `
+native table.concat last nil	false	Cannot invoke "java.lang.Double.intValue()" because "<local6>" is null

@@ -23,8 +23,11 @@ pub struct LocalVar {
 /// `lines`, `numUpvalues`, `maxStacksize`), plus the debug information a Lua 5.1 binary chunk carries.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Proto {
-    /// The chunk's name (Kahlua's `Prototype.name`): what error positions and stack traces print.
+    /// The source chunk name.
     pub source: Arc<str>,
+    /// The diagnostic name as Java string units. An absent override uses the source chunk name.
+    /// An explicit null override is distinct from an empty name.
+    pub name: Option<Option<Arc<[u16]>>>,
     pub line_defined: u32,
     pub last_line_defined: u32,
     pub num_upvalues: u8,

@@ -30,6 +30,7 @@ pub struct CompileError {
     message: String,
     chunk: Option<String>,
     line: Option<u32>,
+    token_index_error: bool,
 }
 
 impl CompileError {
@@ -39,6 +40,7 @@ impl CompileError {
             message,
             chunk: None,
             line: None,
+            token_index_error: false,
         }
     }
 
@@ -48,7 +50,21 @@ impl CompileError {
             message,
             chunk: Some(chunk.to_owned()),
             line: Some(line),
+            token_index_error: false,
         }
+    }
+
+    pub(crate) fn token_index(index: i32, len: usize) -> Self {
+        Self {
+            token_index_error: true,
+            ..Self::new(format!("Index {index} out of bounds for length {len}"))
+        }
+    }
+
+    // The runner's require propagates this JVM failure through pcall, which names its class.
+    #[doc(hidden)]
+    pub fn is_token_index_error(&self) -> bool {
+        self.token_index_error
     }
 
     /// The whole message as Kahlua's `KahluaException` carries it, position and all.
@@ -135,13 +151,13 @@ pub fn globals(proto: &Proto) -> Globals {
 /// given: `chunk_name` is both the prototype's name and the prefix of compile and runtime error positions.
 pub fn compile(source: &str, chunk_name: &str) -> Result<Proto, CompileError> {
     let units: Vec<u16> = source.encode_utf16().collect();
-    parse::compile(&units, chunk_name, chunk_name)
+    compile_units(&units, chunk_name)
 }
 
 /// Compile source held as UTF-16 code units, as a Lua string in the virtual machine is. `compile` is this over a
 /// `&str`; this entry point is what `loadstring` needs, because a Lua string need not be valid Unicode.
 pub fn compile_units(source: &[u16], chunk_name: &str) -> Result<Proto, CompileError> {
-    parse::compile(source, chunk_name, chunk_name)
+    compile_units_with_names(source, Some(chunk_name), false)
 }
 
 /// Compile `source` with no name, as Kahlua's `loadstring(source)` does: the prototype is named `stdin`, while
@@ -153,7 +169,20 @@ pub fn compile_anonymous(source: &str) -> Result<Proto, CompileError> {
 
 /// [`compile_anonymous`] over UTF-16 code units.
 pub fn compile_anonymous_units(source: &[u16]) -> Result<Proto, CompileError> {
-    parse::compile(source, "stdin", &anonymous_chunk_name(source))
+    compile_units_with_names(source, None, false)
+}
+
+/// Compile a named or anonymous chunk, optionally naming nested prototypes as the game's compiler does.
+#[doc(hidden)]
+pub fn compile_units_with_names(
+    source: &[u16],
+    chunk_name: Option<&str>,
+    token_function_names: bool,
+) -> Result<Proto, CompileError> {
+    match chunk_name {
+        Some(name) => parse::compile(source, name, name, token_function_names),
+        None => parse::compile(source, "stdin", &anonymous_chunk_name(source), token_function_names),
+    }
 }
 
 /// `"[string \"" + trim(source, MAXSRC) + "\"]"`, as `LexState.compile` builds it for a nameless chunk. Kahlua
@@ -174,6 +203,40 @@ fn anonymous_chunk_name(source: &[u16]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_names_use_the_current_and_lookahead_text_slots() {
+        // These spellings come from the game's decoration and lexer recordings.
+        for (source, expected) in [
+            ("local function inner() end; return inner", Some("inner")),
+            ("return function() end", None),
+            ("local callback = function() end; return callback", Some("callback")),
+            ("local count = 5; return function() end", Some("count")),
+            ("local name = [[a\r\nb]]; return function() end", Some("a\nb")),
+            (
+                "local function take(_) end; return {take 'looked', slot = function() end}",
+                Some("looked"),
+            ),
+            ("return {slot = function() end}", None),
+            ("local name = ''; return function() end", Some("")),
+        ] {
+            let units: Vec<_> = source.encode_utf16().collect();
+            let proto = compile_units_with_names(&units, Some("source.lua"), true).unwrap();
+            let child = proto.protos.last().unwrap();
+            let name = child.name.as_ref().unwrap().as_deref();
+            assert_eq!(
+                name,
+                expected.map(|name| name.encode_utf16().collect::<Vec<_>>()).as_deref()
+            );
+        }
+    }
+
+    #[test]
+    fn a_smart_quote_outside_a_string_reports_the_jvm_bounds_error() {
+        let error = compile("x = “hi”", "bad.lua").unwrap_err();
+        assert!(error.is_token_index_error());
+        assert_eq!(error.message(), "Index 7963 out of bounds for length 31");
+    }
 
     #[test]
     fn an_anonymous_chunk_is_named_stdin_and_positioned_by_its_text() {

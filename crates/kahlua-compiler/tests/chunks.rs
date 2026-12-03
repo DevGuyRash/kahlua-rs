@@ -11,6 +11,10 @@ use kahlua_compiler::{Constant, Proto, compile, dump, load_binary};
 /// variables and upvalue names, so a chunk can only ever give those back empty.
 fn as_dumped(p: &Proto) -> Proto {
     Proto {
+        name: p
+            .name
+            .clone()
+            .or_else(|| Some(Some(p.source.encode_utf16().collect::<Vec<_>>().into()))),
         line_defined: 0,
         last_line_defined: 0,
         local_vars: Vec::new(),
@@ -123,6 +127,13 @@ fn the_dump_of_an_empty_chunk_is_byte_for_byte_what_kahlua_writes() {
     ];
     assert_eq!(dump(&p), expected);
     assert_eq!(load_binary(&expected, "?").expect("it loads"), as_dumped(&p));
+
+    // Both Prototype.dumpString implementations write a short zero for Java null.
+    let mut unnamed = p;
+    unnamed.name = Some(None);
+    let mut expected_null = expected;
+    expected_null.splice(12..19, [0, 0]);
+    assert_eq!(dump(&unnamed), expected_null);
 }
 
 #[test]
@@ -178,7 +189,18 @@ fn a_chunk_names_its_prototypes_the_way_kahlua_does() {
     let back = load_binary(&nameless, "?").expect("it loads");
     assert_eq!(&*back.source, "?");
     // Kahlua's dump writes every prototype's name, so the children still carry the chunk's.
-    assert_eq!(&*back.protos[0].source, "@outer");
+    assert_eq!(&*back.protos[0].source, "?");
+    assert_eq!(
+        back.protos[0].name.as_ref().unwrap().as_deref().unwrap(),
+        &[
+            u16::from(b'@'),
+            u16::from(b'o'),
+            u16::from(b'u'),
+            u16::from(b't'),
+            u16::from(b'e'),
+            u16::from(b'r'),
+        ]
+    );
 }
 
 #[test]

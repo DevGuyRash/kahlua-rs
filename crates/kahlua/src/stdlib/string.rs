@@ -25,7 +25,7 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
         ("gsub", gsub),
     ];
     for &(name, function) in functions {
-        lua.register_in(table, name, name, function)?;
+        lua.register_java_native(table, name, name, function, crate::vm::JavaNativeIdentity::StringLib)?;
     }
     // Upstream registers the table as the string class's entry in `__classmetatables`; the port
     // keeps per-type metatables in the VM, as `CoroutineLib` does here.
@@ -691,11 +691,11 @@ fn push_captures(ctx: &mut Ctx<'_>, matcher: &Matcher<'_>, whole: Option<(usize,
 }
 
 fn find(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
-    find_aux(ctx, true)
+    find_aux(ctx, true).map_err(|error| pattern_exception(ctx, error))
 }
 
 fn string_match(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
-    find_aux(ctx, false)
+    find_aux(ctx, false).map_err(|error| pattern_exception(ctx, error))
 }
 
 fn find_aux(ctx: &mut Ctx<'_>, find: bool) -> Result<Ret, Error> {
@@ -757,16 +757,37 @@ fn find_aux(ctx: &mut Ctx<'_>, find: bool) -> Result<Ret, Error> {
 }
 
 fn gsub(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+    gsub_aux(ctx).map_err(|error| pattern_exception(ctx, error))
+}
+
+/// StringLib's pattern dispatch rethrows the exception as a RuntimeException with a cause.
+#[cold]
+fn pattern_exception(ctx: &Ctx<'_>, mut error: Error) -> Error {
+    if ctx.dialect().java_error_messages && error.kind == crate::ErrorKind::Runtime {
+        let mut message: Vec<u16> = error
+            .exception
+            .name()
+            .encode_utf16()
+            .chain(": ".encode_utf16())
+            .collect();
+        ctx.vm.heap.append_error_message(&mut message, &error);
+        error.set_message_units(message);
+        error.exception = crate::error::JavaException::Runtime;
+        error.value = Value::Nil;
+    }
+    error
+}
+
+fn gsub_aux(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let source = string_arg(ctx, 1, "gsub")?;
     let pattern = string_arg(ctx, 2, "gsub")?;
     let replacement = ctx.require_arg(3, "gsub")?;
     // A string or number replacement is expanded here; a table or function is consulted per match.
     let template = ctx.vm.raw_string(replacement)?.map(|text| units_of(ctx, text));
     if template.is_none() && !matches!(replacement, Value::Function(_) | Value::Table(_)) {
-        return Err(Error::runtime(format!(
-            "string/function/table expected, got {}",
-            ctx.vm.heap.java_string(replacement, false)
-        )));
+        let mut message: Vec<_> = "string/function/table expected, got ".encode_utf16().collect();
+        ctx.vm.heap.append_java_units(&mut message, replacement, false);
+        return Err(Error::runtime_units(message));
     }
     let limit = ctx.opt_number(4).map_or(i32::MAX, |value| value as i32);
     let anchor = ascii(at(&pattern, 0)) == b'^';
@@ -870,7 +891,12 @@ fn add_string(
             match matcher.capture(index)? {
                 Some(Captured::Position(position)) => result.extend(number_to_string(position as f64).encode_utf16()),
                 Some(Captured::Slice(start, stop)) => result.extend_from_slice(&slice(matcher.src, start, stop)?),
-                None => return Err(Error::runtime("invalid capture index")),
+                None => {
+                    return Err(Error::java(
+                        crate::error::JavaException::Kahlua,
+                        "invalid capture index",
+                    ));
+                }
             }
         }
         i += 1;
@@ -988,10 +1014,10 @@ fn append_digits(buffer: &mut Vec<u16>, value: f64, base: i32, print_zero: bool,
         // catches it. A value that is not finite leaves upstream appending zeros for ever.
         let digit = (value - next * base_value) as i32;
         let Some(&unit) = usize::try_from(digit).ok().and_then(|at| DIGITS.get(at)) else {
-            return Err(Error::runtime(format!(
-                "Index {digit} out of bounds for length {}",
-                DIGITS.len()
-            )));
+            return Err(Error::java(
+                crate::error::JavaException::ArrayIndex,
+                format!("Index {digit} out of bounds for length {}", DIGITS.len()),
+            ));
         };
         buffer.push(u16::from(unit));
         value = next;
@@ -2390,6 +2416,7 @@ mod tests {
     fn methods_reach_the_library_through_the_metatable() {
         let mut lua = new_lua();
         let proto = Proto {
+            name: Default::default(),
             source: "fixture".into(),
             line_defined: 0,
             last_line_defined: 0,

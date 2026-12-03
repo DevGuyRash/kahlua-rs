@@ -1,0 +1,4 @@
+tail pcall resume	false	Cannot read field "prototype" because "<local2>" is null		java.lang.NullPointerException: Cannot read field "prototype" because "<local2>" is null
+tail resume in nested coroutine	false	Cannot read field "prototype" because "<local2>" is null		java.lang.NullPointerException: Cannot read field "prototype" because "<local2>" is null
+tail resume in gsub callback	false	Cannot read field "prototype" because "<local2>" is null	at gsub\n	java.lang.NullPointerException: Cannot read field "prototype" because "<local2>" is null
+tail pcall resume within child	false	Cannot read field "restoreTop" because "<local1>" is null		nil

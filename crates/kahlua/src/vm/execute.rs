@@ -2,15 +2,17 @@ use std::{mem::size_of, sync::atomic::Ordering};
 
 use kahlua_compiler::opcode::*;
 
-/// `KahluaUtil.luaAssert(coroutine == currentCoroutine, ..)` in `KahluaThread.pcall`: the wording a Kahlua
-/// stops with when an error has left a coroutine it was protecting a call in.
+const STACK_DEPTH_CHANGED: &str = "error - call stack depth changed.";
+const NULL_CLOSURE: &str = "Cannot read field \"prototype\" because \"closure\" is null";
+const NULL_RESTORE_FRAME: &str = "Cannot read field \"restoreTop\" because \"callFrame\" is null";
+/// `KahluaUtil.luaAssert(coroutine == currentCoroutine, ..)` in `KahluaThread.pcall`.
 const COROUTINE_CHANGED: &str = "Internal Kahlua error - coroutine changed in pcall";
 
 use super::{
     Ctx, Frame, FrameKind, MAX_NATIVE_DEPTH, NativeCode, Ret, ReturnTo, UpValue, Vm, Window,
     meta::{Lookup, Name},
 };
-use crate::{CoRef, Error, ErrorKind, FnRef, Value, heap::OUT_OF_MEMORY};
+use crate::{CoRef, Error, ErrorKind, FnRef, TableRef, Value, error::JavaException, heap::OUT_OF_MEMORY};
 
 #[derive(Clone, Copy)]
 pub(super) enum Args<'a> {
@@ -117,26 +119,54 @@ impl Vm {
         self.checkpoint()?;
         let (function, receiver) = match fun {
             Value::Function(function) => (function, None),
-            Value::Nil if matches!(style, CallStyle::Bytecode) => return Err(Error::runtime("Tried to call nil")),
+            Value::Nil if matches!(style, CallStyle::Bytecode) => return Err(self.bytecode_nil_call(to)),
             Value::Nil => return Err(Error::runtime("tried to call nil")),
             _ if matches!(style, CallStyle::Direct) => return Err(Error::runtime("tried to call a non-function")),
             _ => match self.meta(fun, Name::Call)? {
                 Value::Function(function) => (function, Some(fun)),
                 Value::Nil => {
-                    return Err(Error::runtime(format!(
-                        "Object {} did not have __call metatable set",
-                        self.heap.java_string(fun, false)
-                    )));
+                    if self.dialect.java_error_messages && matches!(to, ReturnTo::Tail) {
+                        return Err(Error::runtime("Object did not have __call metatable set"));
+                    }
+                    let mut message: Vec<u16> = "Object ".encode_utf16().collect();
+                    self.heap.append_java_units(&mut message, fun, false);
+                    message.extend(" did not have __call metatable set".encode_utf16());
+                    return Err(Error::runtime_units(message));
                 }
                 meta => {
-                    return Err(Error::runtime(format!(
-                        "Tried to call a non-function: {}",
-                        self.heap.java_string(meta, false)
-                    )));
+                    let mut message: Vec<u16> = "Tried to call a non-function: ".encode_utf16().collect();
+                    self.heap.append_java_units(&mut message, meta, false);
+                    return Err(Error::runtime_units(message));
                 }
             },
         };
         self.push_call(function, args, receiver, to)
+    }
+
+    #[cold]
+    fn bytecode_nil_call(&self, to: ReturnTo) -> Error {
+        if self.dialect.java_error_messages {
+            // luaMainloop's OP_TAILCALL catches its failed nil assertion and raises an empty message.
+            if matches!(to, ReturnTo::Tail) {
+                return Error::runtime("");
+            }
+            return self.named_lua_error("Object tried to call nil in ");
+        }
+        Error::runtime("Tried to call nil")
+    }
+
+    pub(super) fn named_lua_error(&self, prefix: &str) -> Error {
+        let closure = self.heap.closure(self.frame().function);
+        let mut message: Vec<u16> = prefix.encode_utf16().collect();
+        if let Some(name) = closure.debug_name {
+            message.extend(self.heap.string(name).units());
+        } else {
+            self.heap
+                .protos
+                .get(closure.proto.into())
+                .append_name(&mut message, "unknown");
+        }
+        Error::runtime_units(message)
     }
 
     fn push_call(
@@ -377,73 +407,266 @@ impl Vm {
                 self.safe_point();
                 self.invoke_native(boundary)
             };
-            if let Err(mut error) = result {
-                loop {
-                    if self.current == boundary && self.active().frames.len() == depth {
-                        return Err(error);
-                    }
-                    if self.active().frames.is_empty() {
-                        // A dialect whose pcall finds its coroutine bookkeeping changed under it stops the
-                        // program here rather than handing the error back to the resumer, for an error that
-                        // `error` raised (`Dialect::coroutine_error_halts`). The assertion lives in `pcall`,
-                        // and every run has such a boundary at its root: Kahlua's own runner calls a script
-                        // through `thread.pcall`, which is what `Lua::call` is, so the error has one to pass.
-                        if self.dialect.coroutine_error_halts && error.by_error && error.kind != ErrorKind::Halted {
-                            error = Error::of(ErrorKind::Halted, COROUTINE_CHANGED);
-                        }
-                        if error.kind == ErrorKind::Halted {
-                            // Nothing is handed back: the error leaves the coroutine and keeps going, past
-                            // every protected call, until it leaves the state.
-                            let Some(parent) = self.active().parent else {
-                                return Err(error);
-                            };
-                            self.active_mut().parent = None;
-                            self.stack_truncate(0);
-                            self.switch_to(parent);
-                            continue;
-                        }
-                        let value = self.coroutine_error(&error);
-                        let trace = self.trace_value(&error);
-                        let parent = self.active().parent.expect("active coroutine has a resumer");
-                        self.active_mut().parent = None;
-                        self.stack_truncate(0);
-                        self.switch_to(parent);
-                        match self.finish_slice(&[Value::Bool(false), value, trace]) {
-                            Ok(()) => break,
-                            Err(next) => {
-                                error = next;
-                                continue;
-                            }
-                        }
-                    }
-                    let frame = self.frame();
-                    if frame.kind == FrameKind::Protected && error.kind != ErrorKind::Halted {
-                        let value = self.error_value(&error);
-                        let trace = self.trace_value(&error);
-                        Self::render_trace_prefix(&mut error);
-                        let bytes = error.traceback.len() + error.message.as_ref().map_or(0, String::len);
-                        let exception = self
-                            .heap
-                            .new_userdata_with_size(error, bytes)
-                            .and_then(|exception| {
-                                self.heap.set_userdata_slots(exception, vec![value])?;
-                                Ok(exception)
-                            })
-                            .map_or(Value::Nil, Value::Userdata);
-                        match self.finish_slice(&[Value::Bool(false), value, trace, exception]) {
-                            Ok(()) => break,
-                            Err(next) => {
-                                error = next;
-                                continue;
-                            }
-                        }
-                    }
-                    self.unwound(&mut error, frame);
-                    self.pop_frame();
-                    self.stack_truncate(frame.start);
-                }
+            if let Err(error) = result {
+                self.unwind(boundary, depth, error)?;
             }
         }
+    }
+
+    #[cold]
+    fn unwind(&mut self, boundary: CoRef, depth: usize, mut error: Error) -> Result<(), Error> {
+        error.accept_host_fields();
+        let mut checked_names = false;
+        let mut logger_escaped = false;
+        loop {
+            if self.current == boundary && self.active().frames.len() == depth {
+                return Err(error);
+            }
+            if self.active().frames.is_empty() {
+                if error.kind == ErrorKind::Halted {
+                    let Some(parent) = self.active().parent else {
+                        return Err(error);
+                    };
+                    self.active_mut().parent = None;
+                    self.stack_truncate(0);
+                    self.switch_to(parent);
+                    continue;
+                }
+
+                let parent = self.active().parent.expect("active coroutine has a resumer");
+                let parent_frames = self.co(parent).frames.as_slice();
+                let direct_protected_call = matches!(parent_frames,
+                    [.., protected, caller, resume]
+                        if protected.kind == FrameKind::Protected
+                            && caller.kind == FrameKind::Lua
+                            && matches!(caller.return_to, ReturnTo::Protected)
+                            && resume.kind == FrameKind::Resume
+                );
+                let interrupted = logger_escaped || (self.dialect.coroutine_error_halts && error.by_error);
+                let interrupted_protection = if interrupted && parent == boundary && !(logger_escaped && error.by_error)
+                {
+                    self.interrupted_protected_call(parent_frames)
+                } else {
+                    None
+                };
+                if interrupted && interrupted_protection.is_none() {
+                    error = Error::of(ErrorKind::Halted, COROUTINE_CHANGED);
+                    continue;
+                }
+
+                let value = if interrupted {
+                    self.heap.intern(COROUTINE_CHANGED).map_or(self.oom, Value::Str)
+                } else {
+                    self.coroutine_error(&error)
+                };
+                let trace = self.trace_value(&error);
+                self.active_mut().parent = None;
+                self.stack_truncate(0);
+                self.switch_to(parent);
+                if let Some(protected) = interrupted_protection {
+                    if direct_protected_call && matches!(self.frame().return_to, ReturnTo::Tail) {
+                        self.pop_frame();
+                        let caller = self.pop_frame();
+                        self.stack_truncate(caller.start);
+                        error = Error::java(JavaException::NullPointer, NULL_CLOSURE);
+                        while self
+                            .active()
+                            .frames
+                            .last()
+                            .is_some_and(|frame| frame.kind == FrameKind::Protected)
+                        {
+                            let frame = self.pop_frame();
+                            self.unwound(&mut error, frame);
+                            self.stack_truncate(frame.start);
+                        }
+                        logger_escaped = false;
+                        checked_names = true;
+                        continue;
+                    }
+                    // The outer Lua mainloop can finish the handback after the protected Java
+                    // invocation has thrown. Its resumer can rethrow the assertion and its trace.
+                    // If it returns normally, the saved protected depth no longer matches.
+                    for frame in self.active_mut().frames[..=protected].iter_mut().rev() {
+                        if frame.kind != FrameKind::Protected {
+                            break;
+                        }
+                        frame.kind = FrameKind::EscapedProtected;
+                    }
+                }
+                if self.root_tail_protection_in_child() && direct_protected_call {
+                    // The protected continuation belongs to a coroutine that tail-called
+                    // pcall. Returning through it exposes a null restoreTop frame.
+                    self.discard_frames();
+                    let message = if self.dialect.java_error_messages {
+                        NULL_RESTORE_FRAME
+                    } else {
+                        "Cannot read field \"restoreTop\" because \"<local1>\" is null"
+                    };
+                    error = Error::java(JavaException::NullPointer, message);
+                    checked_names = true;
+                    continue;
+                }
+                if self.active().parent.is_some() {
+                    if let [caller, resume] = self.active().frames.as_slice() {
+                        if matches!(caller.return_to, ReturnTo::Boundary)
+                            && resume.kind == FrameKind::Resume
+                            && matches!(resume.return_to, ReturnTo::Tail)
+                        {
+                            let grandparent = self.active().parent.unwrap();
+                            if Self::tail_resume_frames(&self.co(grandparent).frames) != 0 {
+                                self.discard_frames();
+                                self.active_mut().parent = None;
+                                self.switch_to(grandparent);
+                            }
+                        }
+                    }
+                }
+                if self.current == boundary && depth == 0 && self.tail_resumed_through_index() {
+                    self.discard_frames();
+                    return Err(Error::runtime("Stack underflow"));
+                }
+                let dead = Self::tail_resume_frames(&self.active().frames);
+                if dead != 0 {
+                    // The catch handler switches back before reading the surviving frame's closure.
+                    for _ in 0..dead {
+                        let frame = self.pop_frame();
+                        self.stack_truncate(frame.start);
+                    }
+                    let message = if self.dialect.java_error_messages {
+                        NULL_CLOSURE
+                    } else {
+                        "Cannot read field \"prototype\" because \"<local2>\" is null"
+                    };
+                    error = Error::java(JavaException::NullPointer, message);
+                    checked_names = false;
+                    continue;
+                }
+                match self.finish_slice(&[Value::Bool(false), value, trace]) {
+                    Ok(()) => return Ok(()),
+                    Err(next) => {
+                        error = next;
+                        checked_names = false;
+                        continue;
+                    }
+                }
+            }
+            let frame = self.frame();
+            if frame.kind == FrameKind::Protected && !logger_escaped && error.kind != ErrorKind::Halted {
+                let value = self.protected_error_value(&error);
+                let trace = self.trace_value(&error);
+                Self::render_trace_prefix(&mut error);
+                error.project_message();
+                let bytes =
+                    Error::USERDATA_BYTES + error.traceback.len() + error.message.as_ref().map_or(0, String::len);
+                let exception = self
+                    .heap
+                    .new_boxed_userdata(Box::new(error), bytes, None)
+                    .and_then(|exception| {
+                        self.heap.set_userdata_slots(exception, vec![value])?;
+                        Ok(exception)
+                    })
+                    .map_or(Value::Nil, Value::Userdata);
+                match self.finish_slice(&[Value::Bool(false), value, trace, exception]) {
+                    Ok(()) => return Ok(()),
+                    Err(next) => {
+                        error = next;
+                        checked_names = false;
+                        continue;
+                    }
+                }
+            }
+            if self.dialect.java_error_messages
+                && frame.kind != FrameKind::EscapedProtected
+                && self.java_unwind(&mut error, frame, &mut checked_names)
+            {
+                if self.root_tail_protection_in_child() {
+                    self.discard_frames();
+                    error = Error::java(JavaException::NullPointer, NULL_RESTORE_FRAME);
+                    continue;
+                }
+                logger_escaped = self.current != boundary
+                    && !self
+                        .active()
+                        .frames
+                        .iter()
+                        .any(|frame| frame.kind == FrameKind::Protected);
+            }
+            self.unwound(&mut error, frame);
+            self.pop_frame();
+            self.stack_truncate(frame.start);
+        }
+    }
+
+    fn discard_frames(&mut self) {
+        while let Some(frame) = self.active().frames.last().copied() {
+            self.pop_frame();
+            self.stack_truncate(frame.start);
+        }
+    }
+
+    fn interrupted_protected_call(&self, frames: &[Frame]) -> Option<usize> {
+        let protected = frames.iter().rposition(|frame| frame.kind == FrameKind::Protected)?;
+        let [caller, .., resume] = frames.get(protected + 1..)? else {
+            return None;
+        };
+        if !matches!(caller.return_to, ReturnTo::Protected) || resume.kind != FrameKind::Resume {
+            return None;
+        }
+        frames[protected + 1..frames.len() - 1]
+            .iter()
+            .all(|&frame| frame.kind == FrameKind::Lua && !self.logger_has_null_method(frame))
+            .then_some(protected)
+    }
+
+    fn root_tail_protection_in_child(&self) -> bool {
+        self.active().parent.is_some()
+            && matches!(self.active().frames.as_slice(), [root, protected, ..]
+                if matches!(root.return_to, ReturnTo::Boundary)
+                    && protected.kind == FrameKind::Protected
+                    && matches!(protected.return_to, ReturnTo::Tail))
+    }
+
+    fn tail_resume_frames(frames: &[Frame]) -> usize {
+        match frames {
+            [.., surviving, caller, resume]
+                if surviving.function.is_native()
+                    && caller.kind == FrameKind::Lua
+                    && resume.kind == FrameKind::Resume
+                    && matches!(resume.return_to, ReturnTo::Tail) =>
+            {
+                2
+            }
+            [.., surviving, caller, protected, resume]
+                if surviving.function.is_native()
+                    && caller.kind == FrameKind::Lua
+                    && protected.kind == FrameKind::Protected
+                    && matches!(protected.return_to, ReturnTo::Tail)
+                    && resume.kind == FrameKind::Resume
+                    && matches!(resume.return_to, ReturnTo::Protected) =>
+            {
+                3
+            }
+            _ => 0,
+        }
+    }
+
+    fn tail_resumed_through_index(&self) -> bool {
+        let [.., caller, index, resume] = self.active().frames.as_slice() else {
+            return false;
+        };
+        if caller.function.is_native()
+            || !matches!(index.return_to, ReturnTo::One(_))
+            || resume.kind != FrameKind::Resume
+            || !matches!(resume.return_to, ReturnTo::Tail)
+        {
+            return false;
+        }
+        let proto = self.heap.closure(caller.function).proto;
+        caller
+            .pc
+            .checked_sub(1)
+            .and_then(|pc| self.heap.protos.get(proto.into()).code.word(pc))
+            .is_some_and(|instruction| matches!(op(instruction), OP_GETTABLE | OP_GETGLOBAL | OP_SELF))
     }
 
     fn invoke_native(&mut self, boundary: CoRef) -> Result<(), Error> {
@@ -514,7 +737,7 @@ impl Vm {
         let target = self.stack.get(frame.base).copied().unwrap_or(Value::Nil);
         let co = match target {
             Value::Thread(co) => co,
-            Value::Nil => return Err(Error::runtime("missing argument #1to 'resume'")),
+            Value::Nil => return Err(self.missing_argument(1, "resume")),
             _ => return Err(Error::runtime("argument must be a coroutine")),
         };
         let status = self.co(co).status();
@@ -597,6 +820,9 @@ impl Vm {
             match frame.return_to {
                 ReturnTo::Tail => continue,
                 ReturnTo::Protected => {
+                    if self.frame().kind == FrameKind::EscapedProtected {
+                        return Err(Error::runtime(STACK_DEPTH_CHANGED));
+                    }
                     let dest = self.frame().base;
                     self.stack.copy_within(start..start + count, dest + 1);
                     self.stack[dest] = Value::Bool(true);
@@ -621,6 +847,9 @@ impl Vm {
             }
             ReturnTo::Tail => self.finish(start, count)?,
             ReturnTo::Protected => {
+                if self.frame().kind == FrameKind::EscapedProtected {
+                    return Err(Error::runtime(STACK_DEPTH_CHANGED));
+                }
                 let dest = self.frame().base;
                 self.stack.copy_within(start..start + count, dest + 1);
                 self.stack[dest] = Value::Bool(true);
@@ -690,19 +919,96 @@ impl Vm {
         Ok(())
     }
 
-    pub(crate) fn error_value(&mut self, error: &Error) -> Value {
-        match &error.message {
-            Some(message) => self.heap.intern(message).map_or(self.oom, Value::Str),
-            None => error.value,
+    /// KahluaThread.call(int) wraps a JavaFunction exception. Bytecode CALL and TAILCALL instead
+    /// invoke callJava directly. Wrap while the native's arguments and exception value are live.
+    #[cold]
+    fn java_unwind(&self, error: &mut Error, frame: Frame, checked_names: &mut bool) -> bool {
+        if !matches!(error.kind, ErrorKind::Runtime | ErrorKind::StackOverflow) {
+            return false;
+        }
+        if frame.function.is_native() {
+            if !matches!(frame.return_to, ReturnTo::Registers { .. } | ReturnTo::Tail) {
+                let name = self.heap.java_native_name(frame.function);
+                let mut message: Vec<u16> = error.exception.name().encode_utf16().collect();
+                message.push(u16::from(b' '));
+                self.heap.append_error_message(&mut message, error);
+                message.extend(" in ".encode_utf16());
+                message.extend(name.encode_utf16());
+                error.set_message_units(message);
+                error.exception = JavaException::Runtime;
+                error.value = Value::Nil;
+            }
+        } else if !*checked_names {
+            *checked_names = true;
+            if self
+                .active()
+                .frames
+                .iter()
+                .any(|&frame| self.logger_has_null_method(frame))
+            {
+                if let Some(text) = &mut error.text {
+                    text.message = None;
+                }
+                error.message = Some("Method name is null".to_owned());
+                error.exception = JavaException::NullPointer;
+                error.value = Value::Nil;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn logger_has_null_method(&self, frame: Frame) -> bool {
+        if frame.function.is_native() {
+            return false;
+        }
+        let proto = self.heap.protos.get(self.heap.closure(frame.function).proto.into());
+        // The port's source loads correspond to the game's null-filename path. With no lines
+        // DebugInfo generates a fallback name, even when the display name itself is null.
+        !proto.lines.is_empty() && matches!(proto.display, Some(None))
+    }
+
+    fn protected_error_message(&self, error: &Error) -> Option<Vec<u16>> {
+        if self.dialect.java_error_messages
+            && matches!(error.kind, ErrorKind::Runtime | ErrorKind::StackOverflow)
+            && (error.message.is_some() || error.message_units().is_some())
+        {
+            let mut message = Vec::new();
+            self.heap.append_error_message(&mut message, error);
+            message.push(u16::from(b' '));
+            message.extend(error.exception.name().encode_utf16());
+            Some(message)
+        } else {
+            None
+        }
+    }
+
+    fn protected_error_value(&mut self, error: &Error) -> Value {
+        if let Some(message) = self.protected_error_message(error) {
+            return self.heap.intern_units(&message).map_or(self.oom, Value::Str);
+        }
+        self.error_value(error)
+    }
+
+    pub(super) fn missing_argument(&self, n: usize, function: &str) -> Error {
+        let space = if self.dialect.java_error_messages { " " } else { "" };
+        Error::runtime(format!("missing argument #{n}{space}to '{function}'"))
+    }
+
+    fn error_value(&mut self, error: &Error) -> Value {
+        match (error.message_units(), &error.message) {
+            (Some(units), _) => self.heap.intern_units(units).map_or(self.oom, Value::Str),
+            (_, Some(message)) => self.heap.intern(message).map_or(self.oom, Value::Str),
+            _ => error.value,
         }
     }
 
     fn coroutine_error(&mut self, error: &Error) -> Value {
-        if error.message.is_some() || matches!(error.value, Value::Str(_)) {
+        if error.message.is_some() || error.message_units().is_some() || matches!(error.value, Value::Str(_)) {
             return self.error_value(error);
         }
-        let message = self.heap.java_string(error.value, true);
-        self.heap.intern(&message).map_or(self.oom, Value::Str)
+        let message = self.heap.java_units(error.value, true);
+        self.heap.intern_units(&message).map_or(self.oom, Value::Str)
     }
 
     /// Records a frame the error is unwinding through: the trace line, and the chunk and line of
@@ -713,7 +1019,7 @@ impl Vm {
         if error.kind == ErrorKind::Halted {
             return;
         }
-        self.append_trace(&mut error.traceback, frame);
+        self.append_trace(&mut error.text_mut().trace, frame);
         if error.chunk.is_some() || frame.function.is_native() {
             return;
         }
@@ -725,16 +1031,23 @@ impl Vm {
     }
 
     fn trace_value(&mut self, error: &Error) -> Value {
-        let Some(prefix) = &error.trace_prefix else {
-            return self.heap.intern(&error.traceback).map_or(self.empty, Value::Str);
+        let Some(prefix) = error.text.as_ref().and_then(|text| text.prefix.as_deref()) else {
+            return self
+                .heap
+                .intern_units(error.traceback_units())
+                .map_or(self.empty, Value::Str);
         };
         // The prefix comes from Lua, so charge the buffer before building it. Rendering a trace must
         // not fail, so a limit reached here gives the empty trace Kahlua gives for a missing one.
-        let bytes = (prefix.len() + error.traceback.len()) * size_of::<u16>();
+        let bytes = (prefix.len() + error.traceback_units().len()) * size_of::<u16>();
         if self.heap.charge(bytes).is_err() {
             return self.empty;
         }
-        let units: Vec<_> = prefix.iter().copied().chain(error.traceback.encode_utf16()).collect();
+        let units: Vec<_> = prefix
+            .iter()
+            .copied()
+            .chain(error.traceback_units().iter().copied())
+            .collect();
         let value = self.heap.intern_units(&units).map_or(self.empty, Value::Str);
         self.heap.release(bytes);
         value
@@ -742,11 +1055,11 @@ impl Vm {
 
     /// Renders the prefix into the trace, as Kahlua's `Coroutine.stackTrace` already holds it.
     fn render_trace_prefix(error: &mut Error) {
-        if let Some(prefix) = error.trace_prefix.take() {
-            let text: String = char::decode_utf16(prefix.iter().copied())
-                .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
-                .collect();
-            error.traceback.insert_str(0, &text);
+        if error.text.is_some() {
+            error.traceback = error.display_trace();
+            let text = error.text_mut();
+            text.prefix = None;
+            text.trace = Vec::new();
         }
     }
 
@@ -912,17 +1225,18 @@ impl Vm {
                     }
                 }
                 OP_SETGLOBAL | OP_SETTABLE => {
-                    let (object, key, value) = if opcode == OP_SETGLOBAL {
+                    let (object, key, value, metamethod) = if opcode == OP_SETGLOBAL {
                         let value = stack[ra];
-                        (Value::Table(window.env), constants[bx(i) as usize], value)
+                        let key = constants[bx(i) as usize];
+                        let env = window.env;
+                        (Value::Table(env), key, value, self.global_newindex(env, key, value)?)
                     } else {
-                        (
-                            stack[ra],
-                            rk!(stack[window.base..], constants, b(i)),
-                            rk!(stack[window.base..], constants, c(i)),
-                        )
+                        let object = stack[ra];
+                        let key = rk!(stack[window.base..], constants, b(i));
+                        let value = rk!(stack[window.base..], constants, c(i));
+                        (object, key, value, self.find_newindex(object, key, value)?)
                     };
-                    if let Some(fun) = self.find_newindex(object, key, value)? {
+                    if let Some(fun) = metamethod {
                         self.store_pc(window);
                         self.meta_call(fun, [object, key, value], ReturnTo::Discard)?;
                         return Ok(());
@@ -1131,11 +1445,38 @@ impl Vm {
         }
     }
 
+    #[inline(never)]
+    fn global_newindex(&mut self, env: TableRef, key: Value, value: Value) -> Result<Option<Value>, Error> {
+        let mut alias = None;
+        if self.dialect.java_error_messages {
+            if let (Value::Function(function), Value::Str(name)) = (value, key) {
+                if !function.is_native() {
+                    self.heap.closures.get_mut(function.arena_handle()).debug_name = Some(name);
+                    alias = Some(name);
+                }
+            }
+        }
+        if self.heap.table(env).metatable().is_none() {
+            if let Some(name) = alias {
+                let hint = &mut self.field_slots[name.index as usize % 1024];
+                let table = self.heap.tables.get_mut(env.into());
+                if table.replace_at(*hint, key, value) {
+                    return Ok(None);
+                }
+                *hint = table.place(key).slot().unwrap_or_else(|| table.next_slot());
+            }
+            self.heap.rawset(env, key, value)?;
+            Ok(None)
+        } else {
+            self.find_newindex(Value::Table(env), key, value)
+        }
+    }
+
     /// What `OP_FORPREP` and `OP_FORLOOP` raise for a loop value that is not a number: `KahluaUtil.fromDouble`
     /// casts it to `Double` and reads it, so a nil is a null dereference and anything else a failed cast.
     pub(super) fn for_number_error(&self, value: Value) -> Error {
         if value.is_nil() {
-            crate::java::from_double_null()
+            crate::java::from_double_null(self.dialect)
         } else {
             self.cast_error(value, crate::java::class::DOUBLE)
         }
@@ -1143,7 +1484,13 @@ impl Vm {
 
     pub(crate) fn finalize_error(&mut self, error: &mut Error) {
         Self::render_trace_prefix(error);
+        if let Some(message) = self.protected_error_message(error) {
+            error.set_message_units(message);
+        }
         error.value = self.error_value(error);
+        if let Some(message) = error.text.take().and_then(|text| text.message) {
+            error.message = Some(String::from_utf16_lossy(&message));
+        }
         if error.message.is_none() {
             // KahluaException.getMessage() is `errorMessage.toString()` (KahluaException.java:35–40):
             // a string as itself, a number as Java's `Double.toString`, anything else as Kahlua

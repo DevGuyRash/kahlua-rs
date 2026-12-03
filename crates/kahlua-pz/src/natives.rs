@@ -28,7 +28,7 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
     let functions: &[(&str, kahlua::NativeFn)] =
         &[("trim", trim), ("split", split), ("sort", sort), ("contains", contains)];
     for &(key, function) in functions {
-        lua.register_in(string, key, &format!("string.{key}"), function)?;
+        lua.register_in(string, key, key, function)?;
     }
     let index = Value::Str(lua.heap_mut().intern("__index")?);
     let value = lua.heap().rawget(string, index);
@@ -120,6 +120,9 @@ fn split(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 /// `string.contains(s, part)`: `strings.pz.txt` has `contains "hello" "ell"` true and `contains "hello" "xyz"`
 /// false, so it is a plain search, not a pattern.
 fn contains(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
+    if ctx.nargs() < 2 {
+        return Err(Error::runtime("not enough arguments"));
+    }
     let text = ctx.check_str(1, "contains")?;
     let part = ctx.check_str(2, "contains")?;
     let units: Vec<u16> = ctx.heap().string(text).units().collect();

@@ -6,15 +6,27 @@ use crate::{
 pub fn register(lua: &mut Lua) -> Result<(), Error> {
     let table = lua.heap_mut().new_table()?;
     // CoroutineLib's names, in its order: the table walks them in the order they were set.
-    lua.register_in(table, "create", "coroutine.create", create)?;
-    lua.register_code(table, "resume", "coroutine.resume", NativeCode::Resume)?;
+    lua.register_java_native(
+        table,
+        "create",
+        "coroutine.create",
+        create,
+        crate::vm::JavaNativeIdentity::CoroutineLib,
+    )?;
+    lua.register_java_code(
+        table,
+        "resume",
+        "coroutine.resume",
+        NativeCode::Resume,
+        crate::vm::JavaNativeIdentity::CoroutineLib,
+    )?;
     let functions: &[(&str, &str, NativeFn)] = &[
         ("yield", "coroutine.yield", yield_values),
         ("status", "coroutine.status", status),
         ("running", "coroutine.running", running),
     ];
     for &(key, name, function) in functions {
-        lua.register_in(table, key, name, function)?;
+        lua.register_java_native(table, key, name, function, crate::vm::JavaNativeIdentity::CoroutineLib)?;
     }
     let key = Value::Str(lua.heap_mut().intern("__index")?);
     lua.heap_mut().rawset(table, key, Value::Table(table))?;

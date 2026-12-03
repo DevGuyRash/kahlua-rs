@@ -101,7 +101,9 @@ impl<'a> Reader<'a> {
                 "Could not load bytecode:negative length {n}"
             )));
         }
-        load_assert(n as usize <= self.bytes.len(), "length beyond the chunk")?;
+        // A count larger than the remaining stream cannot be filled. Java's
+        // reader reaches EOF while filling it, including after a short null name.
+        load_assert(n as usize <= self.bytes.len() - self.pos, "unexpected end of stream")?;
         Ok(n as usize)
     }
 
@@ -196,11 +198,13 @@ fn empty_units() -> Arc<[u16]> {
     Arc::from(&[] as &[u16])
 }
 
-fn read_proto(r: &mut Reader<'_>, parent_name: &Arc<str>) -> Result<Proto, CompileError> {
-    let name = match r.lua_string()? {
-        Some(units) => Arc::from(crate::lex::units_to_string(&units)),
-        None => Arc::clone(parent_name),
-    };
+fn read_proto(r: &mut Reader<'_>, parent_name: &Arc<[u16]>, origin: Option<&Arc<str>>) -> Result<Proto, CompileError> {
+    let name = r.lua_string()?.unwrap_or_else(|| parent_name.clone());
+    let source = origin
+        .cloned()
+        .unwrap_or_else(|| Arc::from(crate::lex::units_to_string(&name)));
+    // Keep the decoded name, including a name inherited from a zero field. The host may
+    // choose a different load origin later, independently of what the bytecode displays.
 
     let line_defined = r.int()? as u32;
     let last_line_defined = r.int()? as u32;
@@ -237,7 +241,7 @@ fn read_proto(r: &mut Reader<'_>, parent_name: &Arc<str>) -> Result<Proto, Compi
     let protos_len = r.count()?;
     let mut protos = Vec::with_capacity(protos_len);
     for _ in 0..protos_len {
-        protos.push(Arc::new(read_proto(r, &name)?));
+        protos.push(Arc::new(read_proto(r, &name, Some(&source))?));
     }
 
     // DEBUGGING INFORMATION
@@ -263,7 +267,8 @@ fn read_proto(r: &mut Reader<'_>, parent_name: &Arc<str>) -> Result<Proto, Compi
     }
 
     Ok(Proto {
-        source: name,
+        name: Some(Some(name)),
+        source,
         line_defined,
         last_line_defined,
         num_upvalues,
@@ -305,7 +310,7 @@ pub fn load_binary(bytes: &[u8], chunk_name: &str) -> Result<Proto, CompileError
     load_assert(r.u8_or_eof() == 8, "Size number")?;
     load_assert(r.u8_or_eof() == 0, "Integral")?;
 
-    read_proto(&mut r, &Arc::from(chunk_name))
+    read_proto(&mut r, &chunk_name.encode_utf16().collect(), None)
 }
 
 struct Writer {
@@ -336,8 +341,12 @@ impl Writer {
 }
 
 fn dump_proto(w: &mut Writer, proto: &Proto) {
-    let name: Vec<u16> = proto.source.encode_utf16().collect();
-    w.lua_string(&name);
+    match &proto.name {
+        Some(Some(name)) => w.lua_string(name),
+        // Both Java writers use writeShort(0) here, even though their readers consume size_t.
+        Some(None) => w.bytes.extend([0, 0]),
+        None => w.lua_string(&proto.source.encode_utf16().collect::<Vec<_>>()),
+    }
 
     // Kahlua does not keep the line range, so it writes zeros.
     w.int(0);

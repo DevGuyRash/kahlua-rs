@@ -1,0 +1,3 @@
+bare null-named co	false	attempted index of non-table: null	at stdin:1
+
+after

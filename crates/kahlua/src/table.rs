@@ -508,6 +508,7 @@ impl Table {
         }
     }
 
+    #[inline(always)]
     pub(crate) fn replace_at(&mut self, at: usize, key: Value, value: Value) -> bool {
         match &mut self.storage {
             Storage::Sequence(values) => {

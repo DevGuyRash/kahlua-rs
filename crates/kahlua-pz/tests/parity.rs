@@ -16,34 +16,9 @@ use kahlua::Lua;
 #[path = "../../../tests/parity/harness.rs"]
 mod harness;
 
-/// The game's argument check reads `missing argument #1 to 'sub'`; upstream's `KahluaUtil.getArg` leaves out the
-/// space (`#1to`), and this port prints upstream's.
-const SPACED: &str = "core: the game's argument check reads `missing argument #1 to 'sub'`, with the space upstream's \
-                      `#1to` lacks; this port prints upstream's";
-
-/// Java names the null variable in a NullPointerException's message from the class's debug information.
-const NAMED_LOCALS: &str = "core: Java names the variable in a NullPointerException's message from the class's debug \
-                            information, which the game's jar carries (`\"o\"`, `\"t\"`, `\"table\"`, \
-                            `\"firstDouble\"`) and upstream's build does not (`\"<parameter1>\"`, `\"<local2>\"`); this \
-                            port prints upstream's";
-
-/// The game's call of a nil names the function the call was in.
-const OBJECT_CALL: &str = "core: the game's call of a nil reads `Object tried to call nil in <function>`, naming the \
-                           function the call was in; this port prints upstream's `Tried to call nil`";
-
-/// The game's index error names the key.
-const INDEX_KEY: &str = "core: the game's index error names the key it was given (`attempted index: y of non-table: \
-                         null`); this port prints upstream's `attempted index of non-table: null`";
-
-/// The game fails an error raised in an `__index` metamethod with a NullPointerException.
-const METHOD_NAME_NULL: &str = "core: an error raised inside an `__index` function reaches the game's pcall as a \
-                                NullPointerException, `Method name is null`; this port hands back the error itself, \
-                                as upstream does";
-
-/// The game's `string.contains` refuses a missing second argument with its own message.
-const CONTAINS_ARITY: &str = "profile: the game's `string.contains` refuses one argument with `not enough arguments`; \
-                              this port's checks its second argument as the other natives do \
-                              (crates/kahlua-pz/src/natives.rs, `contains`)";
+/// OsLib and RandomLib inherit Object.toString, so their wrapper message names the Java object's
+/// identity. The VM supplies the identity of its corresponding native closure.
+const NATIVE_IDENTITY: &str = "Java object identity: the wrapper names a native object with its JVM identity hash";
 
 /// Records both the game's Kahlua and this port print that read differently: the probe, the start both lines
 /// share, and why. "by design" names a decision `docs/architecture.md` records; "core"
@@ -62,61 +37,10 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ("globals", "want\tloadstream\t", "core: the same `loadstream`"),
     (
         "coroutines",
-        "yield across pcall\t",
-        "core, and not reproducible for both: a yield that crosses a protected call reads a null call frame \
-         in both real Kahluas, and the message carries the name that frame's own class file gives the \
-         variable, so upstream says `\"<local1>\"` where the game says `\"callFrame\"`. The behaviour differs \
-         too: there the failure escapes the pcall it crossed and the resume answers false, while this port \
-         refuses the yield with Kahlua's own \"Can not yield outside of a coroutine\" and the crossed pcall \
-         catches it",
-    ),
-    (
-        "coroutines",
-        "resume self\t",
-        "core, and not reproducible for both: the same null call frame, where this port answers false and \
-         \"Can not resume coroutine that is in status: normal\" instead of raising",
-    ),
-    (
-        "coroutines",
         "resume from another\t",
         "core: when a coroutine resumes another and the result comes back through a pcall, one value fewer \
          crosses the boundary in both real Kahluas: the game records `true true true done` where this port \
          records `true true true true done`",
-    ),
-    (
-        "errors",
-        "error nil\t",
-        "core: the game's `error` keeps no value: what a script raises reaches the pcall as the decorated \
-         string (see `decorated`), so its type there is always string; this port keeps the value, as upstream \
-         does",
-    ),
-    ("errors", "error number\t", "core: the same `error` that keeps no value"),
-    (
-        "errors",
-        "error boolean\t",
-        "core: the same `error` that keeps no value",
-    ),
-    ("errors", "error table\t", "core: the same `error` that keeps no value"),
-    (
-        "errors",
-        "error function\t",
-        "core: the same `error` that keeps no value",
-    ),
-    (
-        "errors",
-        "error keeps the value\t",
-        "core: the same `error` that keeps no value",
-    ),
-    (
-        "decoration",
-        "error a table\t",
-        "core: the same `error` that keeps no value",
-    ),
-    (
-        "decoration",
-        "coroutine body\t",
-        "core: the game ends a message with the name of the function it came from (` in create`), part of the \
-         decoration this port does not reproduce; the failure itself is handed back by the resume in both",
     ),
     (
         "strings",
@@ -125,157 +49,20 @@ const KNOWN: &[(&str, &str, &str)] = &[
          text it almost always is in a mod (crates/kahlua-pz/src/natives.rs, `split`)",
     ),
     (
-        "tostring",
-        "__tostring closure\t",
-        "core: the game's compiler names a function after the function it is handed to (`returning:50`, as its \
-         traces say `at create:1`), and Java writes a closure by that name; this port's compiler names it by its \
-         chunk",
-    ),
-    (
         "math",
         "exp one\t",
         "by design: HotSpot computes `Math.exp` with a platform intrinsic and this port uses fdlibm, so that \
          every machine agrees; the two differ in the last bit (docs/architecture.md, Math)",
     ),
-    ("coroutines", "create nil\t", SPACED),
-    ("decoration", "native string.sub own\t", SPACED),
-    ("decoration", "native string.sub none\t", SPACED),
-    ("decoration", "native string.rep own\t", NAMED_LOCALS),
-    ("decoration", "native string.rep none\t", NAMED_LOCALS),
-    ("decoration", "native table.insert own\t", NAMED_LOCALS),
-    ("decoration", "native table.insert none\t", NAMED_LOCALS),
-    ("decoration", "native table.concat own\t", NAMED_LOCALS),
-    ("decoration", "native table.concat none\t", NAMED_LOCALS),
-    ("decoration", "native unpack own\t", NAMED_LOCALS),
-    ("decoration", "native unpack none\t", NAMED_LOCALS),
-    ("decoration", "call a nil own\t", OBJECT_CALL),
-    ("decoration", "call a nil none\t", OBJECT_CALL),
-    ("decoration", "call a nil vararg\t", OBJECT_CALL),
-    ("decoration", "method on a table own\t", OBJECT_CALL),
-    ("decoration", "method on a table none\t", OBJECT_CALL),
-    ("decoration", "method on a table vararg\t", OBJECT_CALL),
-    ("decoration", "index a nil own\t", INDEX_KEY),
-    ("decoration", "index a nil none\t", INDEX_KEY),
-    ("decoration", "index a nil vararg\t", INDEX_KEY),
-    ("decoration", "metamethod\t", METHOD_NAME_NULL),
-    ("environment", "select a table\t", NAMED_LOCALS),
-    ("environment", "unpack nil\t", NAMED_LOCALS),
-    ("errors", "string.sub nil\t", SPACED),
-    ("errors", "string.sub no arguments\t", SPACED),
-    ("errors", "string.find nil pattern\t", SPACED),
-    ("errors", "for initial nil\t", NAMED_LOCALS),
-    ("errors", "string.rep no count\t", NAMED_LOCALS),
-    ("errors", "table.concat nil\t", NAMED_LOCALS),
-    ("errors", "table.insert nil\t", NAMED_LOCALS),
-    ("errors", "unpack nil\t", NAMED_LOCALS),
-    ("errors", "select string\t", NAMED_LOCALS),
-    ("errors", "call nil\t", OBJECT_CALL),
-    ("errors", "call nil global\t", OBJECT_CALL),
-    ("errors", "method missing\t", OBJECT_CALL),
-    ("errors", "index nil local\t", INDEX_KEY),
-    ("errors", "index nil global\t", INDEX_KEY),
-    ("errors", "index number\t", INDEX_KEY),
-    ("errors", "index boolean\t", INDEX_KEY),
-    ("errors", "index string key\t", INDEX_KEY),
-    ("errors", "method on nil\t", INDEX_KEY),
-    ("errors", "error in metamethod\t", METHOD_NAME_NULL),
-    ("format", "d nil\t", SPACED),
-    ("format", "d missing\t", SPACED),
-    ("format", "s nil\t", SPACED),
-    ("format", "s missing\t", SPACED),
-    ("format", "format nil\t", SPACED),
-    ("os", "date default format\t", SPACED),
-    ("os", "difftime one argument\t", SPACED),
-    ("os", "time empty table\t", NAMED_LOCALS),
-    ("os", "clock type\t", OBJECT_CALL),
-    ("os", "getTimestampMs type\t", OBJECT_CALL),
-    ("random", "random no self\t", SPACED),
-    ("strings", "sub nil\t", SPACED),
-    ("strings", "sub no index\t", SPACED),
-    ("strings", "split no separator\t", SPACED),
-    ("strings", "sort a string\t", SPACED),
-    ("strings", "rep no count\t", NAMED_LOCALS),
-    ("strings", "contains one argument\t", CONTAINS_ARITY),
-    ("tables", "insert nil table\t", NAMED_LOCALS),
-    ("tables", "concat nil\t", NAMED_LOCALS),
+    ("os", "date empty format\t", NATIVE_IDENTITY),
+    ("os", "date default format\t", NATIVE_IDENTITY),
+    ("os", "time not a table\t", NATIVE_IDENTITY),
+    ("os", "time empty table\t", NATIVE_IDENTITY),
+    ("os", "difftime one argument\t", NATIVE_IDENTITY),
+    ("random", "random not a generator\t", NATIVE_IDENTITY),
+    ("random", "random no self\t", NATIVE_IDENTITY),
+    ("random", "seed not a generator\t", NATIVE_IDENTITY),
 ];
-
-/// The game's Kahlua decorates a message on its way out of the VM, which this port does not.
-///
-/// What `tests/parity/expected/*.pz.txt` shows, beside upstream's own recordings of the same probes: the
-/// class name of the Java exception that carried the error is appended (` java.lang.RuntimeException`, or
-/// ` java.lang.NullPointerException` and ` java.lang.ClassCastException` where one of those escaped), the
-/// cause's class name is put in front (`java.lang.RuntimeException `, or `se.krka.kahlua.vm.KahluaException `
-/// for a value a script raised), and some sites add ` in <name>`: the native that refused (`in sub`,
-/// `in table.insert`, `in coroutine.resume`, `in error`). An index error also names the key it was given
-/// (`attempted index: y of non-table: null`), and `error(v)` keeps no value: it is caught as that decorated
-/// string, so `error({})` is a string rather than the table.
-///
-/// Every one of these is written where the VM builds an error, in `crates/kahlua/src/vm`, so a profile cannot
-/// add them from outside: the whole scheme is one core change, listed in the worker's report.
-fn decorated(line: &str) -> bool {
-    line.contains("java.lang.") || line.contains("se.krka.kahlua.")
-}
-
-/// Whether a word of a message is a Java class name the game's decoration adds.
-fn class_name(word: &str) -> bool {
-    word.starts_with("java.lang.") || word.starts_with("se.krka.kahlua.")
-}
-
-/// The message a field of the game's carries once its decoration is taken off: the class name of the exception
-/// that carried it at the end, the cause's class name at the front, and the cause's own `toString` after that
-/// (`java.lang.RuntimeException: `), which the game writes where an exception wraps another.
-fn undecorated(field: &str) -> &str {
-    let mut message = field;
-    if let Some((rest, last)) = message.rsplit_once(' ') {
-        if class_name(last) {
-            message = rest;
-        }
-    }
-    if let Some((first, rest)) = message.split_once(' ') {
-        if class_name(first) {
-            message = rest;
-        }
-    }
-    if let Some((first, rest)) = message.split_once(": ") {
-        if class_name(first) && !first.contains(' ') {
-            message = rest;
-        }
-    }
-    message
-}
-
-/// Whether the game's field reads as this port's once the decoration is taken off: exactly, or followed by the
-/// ` in <name>` the game adds at some sites. A field a probe wrote in brackets is compared inside them.
-fn same_message(theirs: &str, ours: &str) -> bool {
-    let (theirs, ours) = match (
-        theirs.strip_prefix('[').and_then(|t| t.strip_suffix(']')),
-        ours.strip_prefix('[').and_then(|o| o.strip_suffix(']')),
-    ) {
-        (Some(t), Some(o)) => (t, o),
-        _ => (theirs, ours),
-    };
-    let message = undecorated(theirs);
-    message == ours || message.strip_prefix(ours).is_some_and(|rest| rest.starts_with(" in "))
-}
-
-/// A record the game decorated, against the record this port printed for it: the same fields, where a field the
-/// game decorated reads as this port's once the decoration is taken off (`same_message`). Every other field, the
-/// status and the type a record prints among them, must be the same, so a failure that became a success, a
-/// different message, or a record that went missing is still a difference.
-fn decorated_record(reference: &str, mine: &str) -> Option<&'static str> {
-    if !decorated(reference) {
-        return None;
-    }
-    let theirs: Vec<&str> = reference.split('\t').collect();
-    let ours: Vec<&str> = mine.split('\t').collect();
-    let same = theirs.len() == ours.len()
-        && theirs
-            .iter()
-            .zip(&ours)
-            .all(|(t, o)| t == o || (decorated(t) && same_message(t, o)));
-    same.then_some("core: the game decorates a message on its way out of the VM; see `decorated` in this file")
-}
 
 /// Records only the game prints: the probe, the start of the line, and why this port prints none.
 const ABSENT: &[(&str, &str, &str)] = &[
@@ -298,12 +85,27 @@ const ABSENT: &[(&str, &str, &str)] = &[
     ),
 ];
 
+const EXACT: &[(&str, &str, &str, &str)] = &[
+    (
+        "coroutines",
+        "yield across pcall\ttrue\tfalse\tCan not yield outside of a coroutine java.lang.RuntimeException\tat coroutine.yield\t<userdata>",
+        "yield across pcall\tfalse\tCannot read field \"restoreTop\" because \"callFrame\" is null\t",
+        "The reference reads restoreTop on a null frame after a protected yield. The port rejects the yield within the protected call.",
+    ),
+    (
+        "coroutines",
+        "resume self\ttrue\ttrue\tfalse\tjava.lang.RuntimeException Can not resume coroutine that is in status: normal in coroutine.resume java.lang.RuntimeException\tat coroutine.resume\t<userdata>",
+        "resume self\ttrue\tfalse\tCannot read field \"restoreTop\" because \"callFrame\" is null\t",
+        "The reference reaches the same null restoreTop frame on self-resume. The port rejects the resume at the coroutine status check.",
+    ),
+];
+
 fn accounted() -> harness::Accounted<'static> {
     harness::Accounted {
         known: KNOWN,
+        exact: EXACT,
         absent: ABSENT,
         unordered: &[],
-        excused: &decorated_record,
     }
 }
 
@@ -317,11 +119,41 @@ fn run(probe: &str) -> Option<(Vec<String>, Vec<String>)> {
     Some((harness::run_probe(lua, probe), expected))
 }
 
+/// An identity exception allows only the digits after `Object.toString`'s `@` to differ.
+fn assert_native_identity_messages(probe: &str, found: &[String], expected: &[String]) {
+    fn message_parts(line: &str) -> Option<(&str, &str)> {
+        let (prefix, rest) = line.rsplit_once('@')?;
+        let (identity, suffix) = rest.split_once(' ')?;
+        (!identity.is_empty() && identity.bytes().all(|digit| digit.is_ascii_hexdigit())).then_some((prefix, suffix))
+    }
+
+    for &(_, start, _) in KNOWN
+        .iter()
+        .filter(|&&(name, _, reason)| name == probe && reason == NATIVE_IDENTITY)
+    {
+        let reference = expected
+            .iter()
+            .find(|line| line.starts_with(start))
+            .expect("the native identity record is in the fixture");
+        let actual = found
+            .iter()
+            .find(|line| line.starts_with(start))
+            .expect("the profile printed the native identity record");
+        let parts = message_parts(reference).expect("the fixture contains a hexadecimal identity");
+        assert_eq!(
+            message_parts(actual),
+            Some(parts),
+            "{probe}: only the identity may differ\nreference: {reference}\nactual: {actual}"
+        );
+    }
+}
+
 fn check(probe: &str) {
     let Some((found, expected)) = run(probe) else {
         println!("{probe}: NOT RUN (no Project Zomboid install found; set KAHLUA_PZ_GAME_DIR)");
         return;
     };
+    assert_native_identity_messages(probe, &found, &expected);
     let differences = harness::differences(probe, &found, &expected, &accounted());
     harness::report(probe, "the game's Kahlua", &found, &expected, differences);
 }
@@ -362,10 +194,23 @@ macro_rules! probes {
 }
 
 probes! {
+    coroutinechilddepth => "coroutinechilddepth";
+    coroutinechildtail => "coroutinechildtail";
+    coroutineindexunderflow => "coroutineindexunderflow";
+    coroutinenestedidentity => "coroutinenestedidentity";
+    coroutinetailcallbacks => "coroutinetailcallbacks";
+    coroutinetwopcalldepth => "coroutinetwopcalldepth";
+    coroutinewrappederror => "coroutinewrappederror";
+    coroutinewrappedlogger => "coroutinewrappedlogger";
+    diagnosticboundaries => "diagnosticboundaries";
     coroutineerrors => "coroutineerrors";
     coroutinehandback => "coroutinehandback";
     coroutines => "coroutines";
+    coroutinelogger => "coroutinelogger";
+    coroutineloggerpcall => "coroutineloggerpcall";
+    coroutineloggerindex => "coroutineloggerindex";
     decoration => "decoration";
+    lexernames => "lexernames";
     environment => "environment";
     errors => "errors";
     format => "format";

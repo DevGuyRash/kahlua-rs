@@ -71,3 +71,44 @@ comparator	false	__add not defined for operands in sort java.lang.RuntimeExcepti
 metamethod	false	Method name is null java.lang.NullPointerException
 coroutine body	false	__add not defined for operands in create
 loaded chunk	false	__add not defined for operands in aname java.lang.RuntimeException
+name declared local	true	function inner:1
+name dotted method	true	function method:1
+name before assignment	true	function callback:1
+name before argument	true	function tag:1
+name without token	true	function null:1
+name from empty string	true	function :1
+name after lookahead	true	function looked:1
+name reset by lookahead	true	function null:1
+named frame trace	false	at trace_frame:300\n
+dynamic global alias	false	__add not defined for operands in fixtureGlobalAlias java.lang.RuntimeException	at original:306\n
+opcode error value	false	table	true	<table>	prefix\nat error\nat raise_in_lua:317\n
+direct error value	false	string	false	se.krka.kahlua.vm.KahluaException table 0xID in error java.lang.RuntimeException	prefix\nat error\n
+tail call nil	false	 java.lang.RuntimeException
+tail call number	false	Object did not have __call metatable set java.lang.RuntimeException
+opcode pattern failure	false	java.lang.RuntimeException: unbalanced pattern java.lang.RuntimeException
+native table.remove nil	false	java.lang.NullPointerException Cannot invoke "se.krka.kahlua.vm.KahluaTable.len()" because "t" is null in table.remove java.lang.RuntimeException
+native table.isempty nil	false	java.lang.NullPointerException Cannot invoke "se.krka.kahlua.vm.KahluaTable.isEmpty()" because "table" is null in table.isempty java.lang.RuntimeException
+native table.wipe nil	false	java.lang.NullPointerException Cannot invoke "se.krka.kahlua.vm.KahluaTable.wipe()" because "table" is null in table.wipe java.lang.RuntimeException
+native rawget nil	false	java.lang.NullPointerException Cannot invoke "se.krka.kahlua.vm.KahluaTable.rawget(Object)" because "t" is null in rawget java.lang.RuntimeException
+native rawset nil	false	java.lang.NullPointerException Cannot invoke "se.krka.kahlua.vm.KahluaTable.rawset(Object, Object)" because "t" is null in rawset java.lang.RuntimeException
+native tonumber nil radix	false	java.lang.NullPointerException Cannot invoke "String.toLowerCase()" because "s" is null in tonumber java.lang.RuntimeException
+native bytecodeloader no package	false	java.lang.NullPointerException Cannot invoke "se.krka.kahlua.vm.KahluaTable.rawget(Object)" because "packageTable" is null in bytecodeloader java.lang.RuntimeException
+native bytecodeloader no classpath	false	java.lang.NullPointerException Cannot invoke "String.length()" because "classpath" is null in bytecodeloader java.lang.RuntimeException
+nil call global alias	false	Object tried to call nil in fixtureNilAlias java.lang.RuntimeException	at alias_nil:363\n
+wrapped surrogate	55296
+index surrogate	55296
+trace name surrogate	55296
+message name surrogate	55296
+closure name surrogate	true	55296
+LuaCompiler object	true	se.krka.kahlua.luaj.compiler.LuaCompiler@ID
+OsLib date object	true	se.krka.kahlua.stdlib.OsLib@ID
+OsLib time object	true	se.krka.kahlua.stdlib.OsLib@ID
+distinct native identities	true
+table iterator object	true	se.krka.kahlua.j2se.KahluaTableImpl$1@ID
+array iterator object	true	se.krka.kahlua.vm.KahluaArray$1@ID
+tail resume under pcall	false	Cannot read field "prototype" because "closure" is null java.lang.NullPointerException	
+require smart quote	false	Index 7963 out of bounds for length 31 java.lang.ArrayIndexOutOfBoundsException
+loadstring smart quote	nil	Index 7963 out of bounds for length 31
+loadstring BOM	nil	Index 65022 out of bounds for length 31
+loadstring nonbreaking space	nil	invalid.lua:1: unexpected symbol near ` `
+native table.concat last nil	false	java.lang.NullPointerException Cannot invoke "java.lang.Double.intValue()" because "lastDouble" is null in table.concat java.lang.RuntimeException

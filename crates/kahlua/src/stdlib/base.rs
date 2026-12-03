@@ -24,9 +24,15 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
         ("debugstacktrace", NativeCode::Host(debugstacktrace)),
         ("bytecodeloader", NativeCode::Host(bytecodeloader)),
     ];
-    lua.register_code(lua.globals(), "pcall", "pcall", NativeCode::ProtectedCall)?;
+    lua.register_java_code(
+        lua.globals(),
+        "pcall",
+        "pcall",
+        NativeCode::ProtectedCall,
+        crate::vm::JavaNativeIdentity::BaseLib,
+    )?;
     for (name, code) in functions {
-        lua.register_code(lua.globals(), name, name, code)?;
+        lua.register_java_code(lua.globals(), name, name, code, crate::vm::JavaNativeIdentity::BaseLib)?;
     }
     Ok(())
 }
@@ -72,7 +78,7 @@ pub(crate) fn select(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     }
     // `BaseLib.select` hands `rawTonumber(arg1)` straight to `fromDouble`, so anything that is not a number
     // and not a numeric string is a null there.
-    let index = ctx.opt_number(1).ok_or_else(java::from_double_null)?;
+    let index = ctx.opt_number(1).ok_or_else(|| java::from_double_null(ctx.dialect()))?;
     Ok(Ret::Values(select_suffix(index, ctx.nargs())))
 }
 
@@ -124,7 +130,7 @@ fn tonumber(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
             return Err(Error::runtime("base out of range"));
         }
         // A nil got past the cast, as a Java null does, and `KahluaUtil.tonumber` is where it fails.
-        let text = text.ok_or_else(|| java::tonumber_null(radix))?;
+        let text = text.ok_or_else(|| java::tonumber_null(dialect, radix))?;
         let units: Vec<u16> = ctx.heap().string(text).units().collect();
         kahlua_java::tonumber(&units, radix as u32).map(|n| dialect.boxed(n))
     };
@@ -175,7 +181,7 @@ fn error(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     error.by_error = true;
     // BaseLib.java:282–289 treats the second argument as a trace prefix, even when it is a number.
     if let Some(prefix) = ctx.vm.raw_string(ctx.arg(2))? {
-        error.trace_prefix = Some(ctx.heap().string(prefix).units().collect());
+        error.text_mut().prefix = Some(ctx.heap().string(prefix).units().collect());
     }
     Err(error)
 }
@@ -190,8 +196,8 @@ fn table_arg(ctx: &Ctx<'_>, n: usize) -> Result<Option<crate::TableRef>, Error> 
 }
 
 /// A `KahluaTable` method on the table a `BaseLib` method was handed, which is null when it was nil.
-fn base_table(table: Option<crate::TableRef>, method: &str) -> Result<crate::TableRef, Error> {
-    table.ok_or_else(|| java::invoke(method, java::Null::Slot(java::METHOD_TABLE)))
+fn base_table(ctx: &Ctx<'_>, table: Option<crate::TableRef>, method: &str) -> Result<crate::TableRef, Error> {
+    table.ok_or_else(|| java::invoke_with(ctx.dialect(), method, java::Null::NamedSlot(java::METHOD_TABLE, "t")))
 }
 
 fn unpack(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
@@ -207,14 +213,17 @@ fn unpack(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let first = bound(ctx, 2)?.unwrap_or(1);
     let last = match bound(ctx, 3)? {
         Some(last) => last,
-        None => ctx.heap().length(base_table(table, java::TABLE_LEN)?)? as i32,
+        None => {
+            let table = base_table(ctx, table, java::TABLE_LEN)?;
+            ctx.heap().length(table)? as i32
+        }
     };
     let count = last.wrapping_sub(first).wrapping_add(1).max(0) as usize;
     // Kahlua writes the results over the arguments (`setTop(nReturnValues)`), so a result costs no
     // stack slot of its own and `unpack` reaches the same length against the same limit.
     ctx.set_top(count)?;
     for i in 0..count {
-        let table = base_table(table, java::TABLE_RAWGET)?;
+        let table = base_table(ctx, table, java::TABLE_RAWGET)?;
         let key = Value::Number(f64::from(first.wrapping_add(i as i32)));
         let value = ctx.heap().get(table, key)?;
         ctx.set_slot(i, value)?;
@@ -230,7 +239,7 @@ fn setfenv(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     }
     // `BaseLib.setfenv` asserts the new environment is not null itself, and the nil case above is that
     // assertion, so what is left here is a value of the wrong type.
-    let env = base_table(table_arg(ctx, 2)?, java::TABLE_LEN)?;
+    let env = base_table(ctx, table_arg(ctx, 2)?, java::TABLE_LEN)?;
     let lua_function = match arg {
         Value::Function(f) if !f.is_native() => Some(f),
         _ => None,
@@ -294,7 +303,7 @@ fn rawequal(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 
 fn rawset(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     require_count(ctx, 3)?;
-    let table = base_table(table_arg(ctx, 1)?, java::TABLE_RAWSET)?;
+    let table = base_table(ctx, table_arg(ctx, 1)?, java::TABLE_RAWSET)?;
     let (key, value) = (ctx.arg(2), ctx.arg(3));
     ctx.heap().rawset(table, key, value)?;
     result(ctx, Value::Table(table))
@@ -302,7 +311,7 @@ fn rawset(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 
 fn rawget(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     require_count(ctx, 2)?;
-    let table = base_table(table_arg(ctx, 1)?, java::TABLE_RAWGET)?;
+    let table = base_table(ctx, table_arg(ctx, 1)?, java::TABLE_RAWGET)?;
     let key = ctx.arg(2);
     let value = ctx.heap().get(table, key)?;
     result(ctx, value)
@@ -311,11 +320,13 @@ fn rawget(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 fn collectgarbage(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let arg = ctx.arg(1);
     let option = match arg {
-        Value::Nil => Some(String::from("collect")),
-        Value::Str(s) => Some(ctx.heap().string(s).to_utf8_lossy()),
+        Value::Nil => Some("collect"),
+        Value::Str(s) => ["step", "collect", "count"]
+            .into_iter()
+            .find(|option| ctx.heap().string(s).is(option.encode_utf16())),
         _ => None,
     };
-    match option.as_deref() {
+    match option {
         Some("step" | "collect") => {
             ctx.vm.request_collection();
             Ok(Ret::Values(0))
@@ -328,10 +339,11 @@ fn collectgarbage(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
             }
             Ok(Ret::Values(3))
         }
-        _ => Err(Error::runtime(format!(
-            "invalid option: {}",
-            ctx.vm.heap.java_string(arg, false)
-        ))),
+        _ => {
+            let mut message: Vec<_> = "invalid option: ".encode_utf16().collect();
+            ctx.vm.heap.append_java_units(&mut message, arg, false);
+            Err(Error::runtime_units(message))
+        }
     }
 }
 
@@ -348,7 +360,8 @@ fn debugstacktrace(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let trace = ctx
         .vm
         .trace(thread, bound(2, 0), bound(3, i32::MAX as usize), bound(4, 0));
-    ctx.push_str(&trace)?;
+    let trace = ctx.heap().intern_units(&trace)?;
+    ctx.push(Value::Str(trace))?;
     Ok(Ret::Values(1))
 }
 
@@ -361,16 +374,21 @@ fn bytecodeloader(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let package = match ctx.vm.named_get(env, "package")? {
         Value::Table(package) => package,
         Value::Nil => {
-            return Err(java::invoke(java::TABLE_RAWGET, java::Null::Slot(java::METHOD_TABLE)));
+            return Err(java::invoke_with(
+                ctx.dialect(),
+                java::TABLE_RAWGET,
+                java::Null::NamedSlot(java::METHOD_TABLE, "packageTable"),
+            ));
         }
         value => return Err(ctx.vm.cast_error(value, class::KAHLUA_TABLE)),
     };
     let classpath = match ctx.vm.named_get(package, "classpath")? {
         Value::Str(path) => ctx.heap().string(path).to_utf8_lossy(),
         Value::Nil => {
-            return Err(java::invoke(
+            return Err(java::invoke_with(
+                ctx.dialect(),
                 java::STRING_LENGTH,
-                java::Null::Slot(java::LOADER_CLASSPATH),
+                java::Null::NamedSlot(java::LOADER_CLASSPATH, "classpath"),
             ));
         }
         value => return Err(ctx.vm.cast_error(value, class::STRING)),

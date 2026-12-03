@@ -353,6 +353,7 @@ fn double_to_long_bits(r: f64) -> u64 {
 }
 
 struct FuncState {
+    name: Option<Option<Arc<[u16]>>>,
     code: Vec<u32>,
     lines: Vec<u32>,
     constants: Vec<Constant>,
@@ -390,6 +391,7 @@ struct FuncState {
 impl FuncState {
     fn new() -> Self {
         Self {
+            name: None,
             code: Vec::new(),
             lines: Vec::new(),
             constants: Vec::new(),
@@ -430,15 +432,22 @@ struct Parser {
     fs: Vec<FuncState>,
     /// `Prototype.name`, shared by every prototype in the chunk.
     name: Arc<str>,
+    token_function_names: bool,
     /// `LexState.nCcalls`
     ncalls: i32,
 }
 
-pub(crate) fn compile(src: &[u16], name: &str, source: &str) -> Result<Proto, CompileError> {
+pub(crate) fn compile(
+    src: &[u16],
+    name: &str,
+    source: &str,
+    token_function_names: bool,
+) -> Result<Proto, CompileError> {
     let mut p = Parser {
         lx: Lexer::new(src, source),
         fs: Vec::new(),
         name: Arc::from(name),
+        token_function_names,
         ncalls: 0,
     };
     p.open_func();
@@ -1537,6 +1546,7 @@ impl Parser {
             .collect();
         let proto = Proto {
             source: Arc::clone(&self.name),
+            name: fs.name,
             line_defined: fs.linedefined,
             last_line_defined: fs.lastlinedefined,
             num_upvalues: fs.num_upvalues as u8,
@@ -1699,7 +1709,11 @@ impl Parser {
 
     fn body(&mut self, e: &mut ExpDesc, needself: bool, line: u32) -> R<()> {
         /* body -> '(' parlist ')' chunk END */
+        // The game's LexState.body passes Token.ts to FuncState before consuming '('.
+        // Names and strings replace that slot. Punctuation and keywords leave it alone.
+        let name = self.token_function_names.then(|| self.lx.t.ts.clone());
         self.open_func();
+        self.fs_mut().name = name;
         self.fs_mut().linedefined = line;
         self.checknext('(' as i32)?;
         if needself {

@@ -1,0 +1,16 @@
+collectgarbage surrogate	false	java.lang.RuntimeException invalid option: <55296> in collectgarbage java.lang.RuntimeException
+nested source name surrogate	false	attempted index: x of non-table: null java.lang.RuntimeException	at leaf:1<10>
+gsub exception replacement surrogate	false	java.lang.RuntimeException java.lang.RuntimeException: string/function/table expected, got se.krka.kahlua.vm.KahluaException: <55296> in gsub java.lang.RuntimeException	at gsub<10>	java.lang.RuntimeException: java.lang.RuntimeException java.lang.RuntimeException: string/function/table expected, got se.krka.kahlua.vm.KahluaException: <55296> in gsub
+concat surrogate	false	__concat not defined for operands: table 0xID and <55296> java.lang.RuntimeException	at pcall:25<10>
+native cast BaseLib	true	print
+native cast StringLib	true	sub
+native cast TableLib	true	table.insert
+native cast MathLib	true	math.abs
+native cast OsLib	true	se.krka.kahlua.stdlib.OsLib@ID
+native cast RandomLib	true	se.krka.kahlua.stdlib.RandomLib@ID
+native cast LuaCompiler	true	se.krka.kahlua.luaj.compiler.LuaCompiler@ID
+ipairs iterator missing arguments	false	java.lang.RuntimeException Not enough arguments in se.krka.kahlua.stdlib.TableLib$$Lambda/0xID@ID java.lang.RuntimeException	at se.krka.kahlua.stdlib.TableLib$$Lambda/0xID@ID<10>
+ipairs iterator missing table	false	java.lang.RuntimeException Expected a table in se.krka.kahlua.stdlib.TableLib$$Lambda/0xID@ID java.lang.RuntimeException	at se.krka.kahlua.stdlib.TableLib$$Lambda/0xID@ID<10>
+ipairs iterator wrong index type	false	java.lang.RuntimeException Expected a number in se.krka.kahlua.stdlib.TableLib$$Lambda/0xID@ID java.lang.RuntimeException	at se.krka.kahlua.stdlib.TableLib$$Lambda/0xID@ID<10>
+literal code unit marker	false	__add not defined for operands in <60>9> java.lang.RuntimeException	at <60>9>:1<10>
+tail resume exception object	false	Cannot read field "prototype" because "closure" is null java.lang.NullPointerException		java.lang.NullPointerException: Cannot read field "prototype" because "closure" is null

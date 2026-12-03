@@ -53,12 +53,13 @@ fn claim(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     Ok(Ret::Values(1))
 }
 
-/// The reference runner's own extra globals, less `require`, which no probe asks for.
+/// The reference runner's own extra globals. It searches beside the script for modules.
 fn runner_globals(lua: &mut Lua) -> Result<(), Error> {
     let args = lua.create_table()?;
     lua.set_global("ARGS", Value::Table(args))?;
     lua.register("clock", clock)?;
     lua.register("claim", claim)?;
+    kahlua::runner::Require::new([PathBuf::from(PROBES)]).register(lua)?;
     Ok(())
 }
 
@@ -188,14 +189,14 @@ pub struct Accounted<'a> {
     /// whatever follows), and why. Both lines must start with it: an entry never excuses a record one side is
     /// missing.
     pub known: &'a [(&'a str, &'a str, &'a str)],
+    /// Fully specified differences: the probe, the port's line, the reference's line, and why.
+    pub exact: &'a [(&'a str, &'a str, &'a str, &'a str)],
     /// Records only the reference prints: the probe, the start of the line, and why this port prints none.
     pub absent: &'a [(&'a str, &'a str, &'a str)],
     /// Probes whose reference promises no order (upstream's tables iterate in their ConcurrentHashMap's order):
     /// the probe and why. Their records are compared with the parts of each field, split at spaces and commas,
     /// taken in sorted order, so every record and every part is still compared, only not their order.
     pub unordered: &'a [(&'a str, &'a str)],
-    /// A suite's rule for a pair of lines both sides print (what its reference adds that this port does not).
-    pub excused: &'a dyn Fn(&str, &str) -> Option<&'static str>,
 }
 
 /// A line of an unordered probe, with the parts of each field after its label sorted.
@@ -215,8 +216,6 @@ fn without_order(line: &str) -> String {
 enum Outcome {
     /// Accounted for by an entry of `known` (`false`) or `absent` (`true`), by its index there.
     Entry(bool, usize),
-    /// Accounted for by the suite's `excused` rule.
-    Excused,
     /// Not accounted for: the readable lines.
     Difference(String),
 }
@@ -244,12 +243,16 @@ fn outcomes(probe: &str, found: &[String], expected: &[String], accounted: &Acco
         let reference = theirs.map_or("<nothing>", |j| expected[j].as_str());
         let mine_line = mine.map_or("<nothing>", |i| found[i].as_str());
         let accounted_for = match (mine, theirs) {
-            (Some(_), Some(_)) => match (accounted.excused)(reference, mine_line) {
-                Some(reason) => Some((Outcome::Excused, reason)),
-                None => entry(accounted.known, probe, reference)
-                    .filter(|&k| entry(accounted.known, probe, mine_line) == Some(k))
-                    .map(|k| (Outcome::Entry(false, k), accounted.known[k].2)),
-            },
+            (Some(_), Some(_)) => accounted
+                .exact
+                .iter()
+                .position(|&(name, actual, expected, _)| name == probe && mine_line == actual && reference == expected)
+                .map(|k| (Outcome::Entry(false, accounted.known.len() + k), accounted.exact[k].3))
+                .or_else(|| {
+                    entry(accounted.known, probe, reference)
+                        .filter(|&k| entry(accounted.known, probe, mine_line) == Some(k))
+                        .map(|k| (Outcome::Entry(false, k), accounted.known[k].2))
+                }),
             (None, Some(_)) => {
                 entry(accounted.absent, probe, reference).map(|k| (Outcome::Entry(true, k), accounted.absent[k].2))
             }
@@ -295,7 +298,7 @@ pub fn used(probe: &str, found: &[String], expected: &[String], accounted: &Acco
 
 /// Fails, naming them, if any entry of `known` or `absent` accounted for nothing in `used`.
 pub fn assert_all_used(accounted: &Accounted<'_>, used: &[(bool, usize)]) {
-    let stale: Vec<String> = [(false, accounted.known), (true, accounted.absent)]
+    let mut stale: Vec<String> = [(false, accounted.known), (true, accounted.absent)]
         .into_iter()
         .flat_map(|(absent, list)| {
             list.iter()
@@ -306,6 +309,14 @@ pub fn assert_all_used(accounted: &Accounted<'_>, used: &[(bool, usize)]) {
                 })
         })
         .collect();
+    stale.extend(
+        accounted
+            .exact
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !used.contains(&(false, accounted.known.len() + index)))
+            .map(|(_, (probe, _, reference, _))| format!("KNOWN {probe}: {reference:?}")),
+    );
     assert!(
         stale.is_empty(),
         "these entries account for no difference any more; remove them:\n  {}",

@@ -51,28 +51,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
          `true true true true done`. The game's own Kahlua records the same as upstream",
     ),
     (
-        "coroutines",
-        "yield across pcall\t",
-        "core, and not reproducible for both: a yield that crosses a protected call reads a null call frame \
-         in both real Kahluas, and the message carries the name that frame's own class file gives the \
-         variable, so upstream says `\"<local1>\"` where the game says `\"callFrame\"`. The behaviour differs \
-         too: there the failure escapes the pcall it crossed and the resume answers false, while this port \
-         refuses the yield with Kahlua's own \"Can not yield outside of a coroutine\" and the crossed pcall \
-         catches it",
-    ),
-    (
-        "coroutines",
-        "resume self\t",
-        "core, and not reproducible for both: the same null call frame, where this port answers false and \
-         \"Can not resume coroutine that is in status: normal\" instead of raising",
-    ),
-    (
-        "tostring",
-        "__tostring function\t",
-        "core: Java's cast message names the class that implements a native, `se.krka.kahlua.stdlib.BaseLib` for \
-         `print`; this port names every native `se.krka.kahlua.vm.JavaFunction`",
-    ),
-    (
         "math",
         "exp one\t",
         "by design: HotSpot computes `Math.exp` with a platform intrinsic, and this port uses fdlibm so that \
@@ -140,16 +118,50 @@ const UNORDERED: &[(&str, &str)] = &[
     ),
 ];
 
-fn nothing_excused(_: &str, _: &str) -> Option<&'static str> {
-    None
-}
+const EMBEDDED_STDLIB_SOURCE: &str = concat!(
+    "Upstream loads stdlib.lbc with its bytecode source marker and build path. ",
+    "Lua::new() loads the embedded source as stdlib.lua."
+);
+
+const EXACT: &[(&str, &str, &str, &str)] = &[
+    (
+        "coroutines",
+        "yield across pcall\ttrue\tfalse\tCan not yield outside of a coroutine\tat coroutine.yield\t<userdata>",
+        "yield across pcall\tfalse\tCannot read field \"restoreTop\" because \"<local1>\" is null\t",
+        "The reference reads restoreTop on a null frame after a protected yield. The port rejects the yield within the protected call.",
+    ),
+    (
+        "coroutines",
+        "resume self\ttrue\ttrue\tfalse\tCan not resume coroutine that is in status: normal\tat coroutine.resume\t<userdata>",
+        "resume self\ttrue\tfalse\tCannot read field \"restoreTop\" because \"<local1>\" is null\t",
+        "The reference reaches the same null restoreTop frame on self-resume. The port rejects the resume at the coroutine status check.",
+    ),
+    (
+        "diagnosticboundaries",
+        "ipairs iterator missing arguments\tfalse\t__add not defined for operands\tat stdlib.lua:12<10>",
+        "ipairs iterator missing arguments\tfalse\t__add not defined for operands\tat @<60>build path>/stdlib.lua:12<10>",
+        EMBEDDED_STDLIB_SOURCE,
+    ),
+    (
+        "diagnosticboundaries",
+        "ipairs iterator missing table\tfalse\tattempted index of non-table: null\tat stdlib.lua:13<10>",
+        "ipairs iterator missing table\tfalse\tattempted index of non-table: null\tat @<60>build path>/stdlib.lua:13<10>",
+        EMBEDDED_STDLIB_SOURCE,
+    ),
+    (
+        "diagnosticboundaries",
+        "ipairs iterator wrong index type\tfalse\t__add not defined for operands\tat stdlib.lua:12<10>",
+        "ipairs iterator wrong index type\tfalse\t__add not defined for operands\tat @<60>build path>/stdlib.lua:12<10>",
+        EMBEDDED_STDLIB_SOURCE,
+    ),
+];
 
 fn accounted() -> harness::Accounted<'static> {
     harness::Accounted {
         known: KNOWN,
+        exact: EXACT,
         absent: ABSENT,
         unordered: UNORDERED,
-        excused: &nothing_excused,
     }
 }
 
@@ -199,10 +211,23 @@ macro_rules! probes {
 }
 
 probes! {
+    coroutinechilddepth => "coroutinechilddepth";
+    coroutinechildtail => "coroutinechildtail";
+    coroutineindexunderflow => "coroutineindexunderflow";
+    coroutinenestedidentity => "coroutinenestedidentity";
+    coroutinetailcallbacks => "coroutinetailcallbacks";
+    coroutinetwopcalldepth => "coroutinetwopcalldepth";
+    coroutinewrappederror => "coroutinewrappederror";
+    coroutinewrappedlogger => "coroutinewrappedlogger";
+    diagnosticboundaries => "diagnosticboundaries";
     coroutineerrors => "coroutineerrors";
     coroutinehandback => "coroutinehandback";
     coroutines => "coroutines";
+    coroutinelogger => "coroutinelogger";
+    coroutineloggerpcall => "coroutineloggerpcall";
+    coroutineloggerindex => "coroutineloggerindex";
     decoration => "decoration";
+    lexernames => "lexernames";
     environment => "environment";
     errors => "errors";
     format => "format";

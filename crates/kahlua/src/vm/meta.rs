@@ -139,10 +139,16 @@ impl Vm {
             match self.meta(current, Name::Index)? {
                 Value::Nil if matches!(current, Value::Table(_)) => return Ok(Lookup::Value(Value::Nil)),
                 Value::Nil => {
-                    return Err(Error::runtime(format!(
-                        "attempted index of non-table: {}",
-                        self.heap.java_string(current, false)
-                    )));
+                    let mut message = Vec::new();
+                    if self.dialect.java_error_messages {
+                        message.extend("attempted index: ".encode_utf16());
+                        self.heap.append_java_units(&mut message, key, false);
+                        message.extend(" of non-table: ".encode_utf16());
+                    } else {
+                        message.extend("attempted index of non-table: ".encode_utf16());
+                    }
+                    self.heap.append_java_units(&mut message, current, false);
+                    return Err(Error::runtime_units(message));
                 }
                 fun @ Value::Function(_) => return Ok(Lookup::Call(fun)),
                 next => current = next,
@@ -239,7 +245,12 @@ impl Vm {
         let name = ARITHMETIC[(opcode - OP_ADD) as usize];
         let fun = self.binary_meta(lhs, rhs, name)?;
         if fun.is_nil() {
-            return Err(Error::runtime(format!("{} not defined for operands", name.text())));
+            let message = format!("{} not defined for operands", name.text());
+            return Err(if self.dialect.java_error_messages {
+                self.named_lua_error(&format!("{message} in "))
+            } else {
+                Error::runtime(message)
+            });
         }
         self.meta_call(
             fun,
@@ -339,11 +350,11 @@ impl Vm {
             let left = self.get(next - 1);
             let fun = self.binary_meta(left, result, Name::Concat)?;
             if fun.is_nil() {
-                return Err(Error::runtime(format!(
-                    "__concat not defined for operands: {} and {}",
-                    self.heap.java_string(left, false),
-                    self.heap.java_string(result, false)
-                )));
+                let mut message: Vec<u16> = "__concat not defined for operands: ".encode_utf16().collect();
+                self.heap.append_java_units(&mut message, left, false);
+                message.extend(" and ".encode_utf16());
+                self.heap.append_java_units(&mut message, result, false);
+                return Err(Error::runtime_units(message));
             }
             self.meta_call(
                 fun,
@@ -407,10 +418,17 @@ impl Vm {
             Value::Table(t) if self.heap.table(t).is_array() => class::KAHLUA_ARRAY,
             Value::Table(_) => class::KAHLUA_TABLE_IMPL,
             Value::Function(f) if !f.is_native() => class::LUA_CLOSURE,
-            Value::Function(_) => class::JAVA_FUNCTION,
+            Value::Function(f) => self
+                .heap
+                .native(f)
+                .java_identity
+                .map_or(class::JAVA_FUNCTION, |identity| identity.class()),
             Value::Thread(_) => class::COROUTINE,
             Value::Userdata(_) => class::OBJECT,
         };
-        Error::runtime(crate::java::cast(class, expected))
+        Error::java(
+            crate::error::JavaException::ClassCast,
+            crate::java::cast(class, expected),
+        )
     }
 }

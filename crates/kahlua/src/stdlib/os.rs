@@ -59,7 +59,7 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
         ("time", "os.time", time),
     ];
     for &(key, name, function) in functions {
-        lua.register_in(table, key, name, function)?;
+        lua.register_java_native(table, key, name, function, crate::vm::JavaNativeIdentity::OsLib)?;
     }
     lua.set_global("os", Value::Table(table))
 }
@@ -246,7 +246,10 @@ fn format_time(format: &[u16], time: &Civil) -> Vec<u16> {
 /// as "begin 0, end 2, length 1".
 fn getdate(ctx: &mut Ctx<'_>, format: &[u16], millis: i64) -> Result<Ret, Error> {
     let Some(&first) = format.first() else {
-        return Err(Error::runtime("Index 0 out of bounds for length 0"));
+        return Err(Error::java(
+            crate::error::JavaException::StringIndex,
+            "Index 0 out of bounds for length 0",
+        ));
     };
     let start = usize::from(first == BANG);
     if format.len() < start + 2 {
@@ -258,11 +261,14 @@ fn getdate(ctx: &mut Ctx<'_>, format: &[u16], millis: i64) -> Result<Ret, Error>
             ctx.push(value)?;
             return Ok(Ret::Values(1));
         }
-        return Err(Error::runtime(format!(
-            "Range [{start}, {}) out of bounds for length {}",
-            start + 2,
-            format.len()
-        )));
+        return Err(Error::java(
+            crate::error::JavaException::StringIndex,
+            format!(
+                "Range [{start}, {}) out of bounds for length {}",
+                start + 2,
+                format.len()
+            ),
+        ));
     }
     let time = Civil::new(millis);
     let value = if &format[start..start + 2] == TABLE_FORMAT {
@@ -301,7 +307,7 @@ fn number_field(ctx: &Ctx<'_>, table: TableRef, name: &str, default: Option<i32>
     match (ctx.vm.named_get(table, name)?, default) {
         (Value::Number(number), _) => Ok(number as i32),
         (Value::Nil, Some(default)) => Ok(default),
-        (Value::Nil, None) => Err(java::from_double_null()),
+        (Value::Nil, None) => Err(java::from_double_null(ctx.dialect())),
         (value, _) => Err(ctx.vm.cast_error(value, class::DOUBLE)),
     }
 }
@@ -797,7 +803,9 @@ mod tests {
         let empty = lua.heap_mut().new_table().unwrap();
         assert_eq!(
             failure(&mut lua, "time", &[Value::Table(empty)]),
-            java::from_double_null().message.unwrap_or_default()
+            java::from_double_null(crate::Dialect::default())
+                .message
+                .unwrap_or_default()
         );
         let key = Value::Str(lua.heap_mut().intern("year").unwrap());
         let text = Value::Str(lua.heap_mut().intern("2008").unwrap());

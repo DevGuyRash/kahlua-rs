@@ -1,0 +1,6 @@
+local body = loadstring("return function() local t; return t.x end")()
+local ok, message = pcall(function()
+	local wrapped = coroutine.wrap(body)
+	wrapped()
+end)
+print("nested protected wrap rethrows logger failure", ok, message)

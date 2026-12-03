@@ -43,9 +43,55 @@ pub(crate) enum NativeCode {
     Resume,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum JavaNativeIdentity {
+    OsLib,
+    RandomLib,
+    LuaCompiler,
+    TableIterator,
+    ArrayIterator,
+    IPairsIterator,
+    BaseLib,
+    StringLib,
+    TableLib,
+    MathLib,
+    CoroutineLib,
+}
+
+impl JavaNativeIdentity {
+    pub(crate) fn class(self) -> &'static str {
+        match self {
+            Self::OsLib => "se.krka.kahlua.stdlib.OsLib",
+            Self::RandomLib => "se.krka.kahlua.stdlib.RandomLib",
+            Self::LuaCompiler => "se.krka.kahlua.luaj.compiler.LuaCompiler",
+            Self::TableIterator => "se.krka.kahlua.j2se.KahluaTableImpl$1",
+            Self::ArrayIterator => "se.krka.kahlua.vm.KahluaArray$1",
+            Self::IPairsIterator => "se.krka.kahlua.stdlib.TableLib$$Lambda",
+            Self::BaseLib => "se.krka.kahlua.stdlib.BaseLib",
+            Self::StringLib => "se.krka.kahlua.stdlib.StringLib",
+            Self::TableLib => "se.krka.kahlua.stdlib.TableLib",
+            Self::MathLib => "se.krka.kahlua.j2se.MathLib",
+            Self::CoroutineLib => "se.krka.kahlua.stdlib.CoroutineLib",
+        }
+    }
+
+    pub(crate) fn uses_object_identity(self) -> bool {
+        matches!(
+            self,
+            Self::OsLib
+                | Self::RandomLib
+                | Self::LuaCompiler
+                | Self::TableIterator
+                | Self::ArrayIterator
+                | Self::IPairsIterator
+        )
+    }
+}
+
 pub(crate) struct NativeClosure {
     pub code: NativeCode,
     name: Option<Box<str>>,
+    pub java_identity: Option<JavaNativeIdentity>,
     pub upvalues: Box<[Value]>,
 }
 
@@ -54,6 +100,7 @@ impl NativeClosure {
         Self {
             code: NativeCode::IPairsStep,
             name: None,
+            java_identity: Some(JavaNativeIdentity::IPairsIterator),
             upvalues: Box::default(),
         }
     }
@@ -62,6 +109,7 @@ impl NativeClosure {
         Self {
             code,
             name: Some(name.into()),
+            java_identity: None,
             upvalues: upvalues.into(),
         }
     }
@@ -76,6 +124,12 @@ impl NativeClosure {
 }
 
 pub(crate) struct LoadedProto {
+    pub data: ProtoData,
+    pub display: Option<Option<Arc<[u16]>>>,
+}
+
+/// Fields charged to the Lua heap before diagnostic names were added.
+pub(crate) struct ProtoData {
     pub source: Arc<str>,
     code: decode::Program,
     pub constants: Box<[Value]>,
@@ -89,7 +143,23 @@ pub(crate) struct LoadedProto {
     pub upvalues: usize,
 }
 
+impl std::ops::Deref for LoadedProto {
+    type Target = ProtoData;
+
+    fn deref(&self) -> &ProtoData {
+        &self.data
+    }
+}
+
 impl LoadedProto {
+    pub(crate) fn append_name(&self, into: &mut Vec<u16>, unnamed: &str) {
+        match &self.display {
+            None => into.extend(self.source.encode_utf16()),
+            Some(Some(name)) => into.extend_from_slice(name),
+            Some(None) => into.extend(unnamed.encode_utf16()),
+        }
+    }
+
     pub fn allocation_size(&self) -> usize {
         self.source.len()
             + self.code.bytes()
@@ -109,6 +179,7 @@ pub(crate) struct LuaClosure {
     pub proto: ProtoRef,
     pub env: TableRef,
     pub upvalues: Box<[UpRef]>,
+    pub debug_name: Option<crate::StrRef>,
 }
 
 impl LuaClosure {
@@ -143,6 +214,8 @@ enum FrameKind {
     Lua,
     Native,
     Protected,
+    /// Its Java invocation threw before the resumer finished.
+    EscapedProtected,
     Resume,
 }
 
@@ -394,9 +467,9 @@ impl Vm {
         }
     }
 
-    pub(crate) fn trace(&self, co: CoRef, level: usize, count: usize, halt_at: usize) -> String {
+    pub(crate) fn trace(&self, co: CoRef, level: usize, count: usize, halt_at: usize) -> Vec<u16> {
         let frames = &self.co(co).frames;
-        let mut trace = String::new();
+        let mut trace = Vec::new();
         for frame in frames
             .iter()
             .enumerate()
@@ -411,14 +484,17 @@ impl Vm {
         trace
     }
 
-    fn append_trace(&self, trace: &mut String, frame: Frame) {
-        use std::fmt::Write;
+    fn append_trace(&self, trace: &mut Vec<u16>, frame: Frame) {
         if frame.function.is_native() {
-            let _ = writeln!(trace, "at {}", self.heap.native(frame.function).name());
+            trace.extend("at ".encode_utf16());
+            trace.extend(self.heap.java_native_name(frame.function).encode_utf16());
+            trace.push(u16::from(b'\n'));
         } else {
             let proto = self.heap.protos.get(self.heap.closure(frame.function).proto.into());
             if let Some(line) = frame.pc.checked_sub(1).and_then(|pc| proto.lines.get(pc)) {
-                let _ = writeln!(trace, "at {}:{line}", proto.source);
+                trace.extend("at ".encode_utf16());
+                proto.append_name(trace, "null");
+                trace.extend(format!(":{line}\n").encode_utf16());
             }
         }
     }

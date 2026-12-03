@@ -6,6 +6,24 @@
 //! `javap` and pinned by behaviour recorded in the game's own Kahlua by the probes under `tests/parity`, through
 //! `tools/reference/regenerate-parity-expected.sh`; none of the game's code is copied.
 //!
+//! Nested functions use the token text sampled by the game's `LexState.body` and
+//! `FuncState`. The name appears in `Coroutine.getStackTrace`, Java conversion of a
+//! closure, and arithmetic and nil-call diagnostics. `KahluaThread.call(int)` wraps
+//! direct native errors and `pcall(int)` reports the escaping Java exception's class.
+//! This includes `pcall(error, value)`, which returns a string for any raised value.
+//! A bytecode call of `error` can still raise the original Lua value. The `decoration`,
+//! `tostring` and `errors` probes record those rules against both runtimes.
+//! A closure's latest `SETGLOBAL` key takes precedence in its arithmetic and nil-call
+//! errors. The key is the existing interned string, while tracebacks use the
+//! prototype name and host errors retain the load origin. Library registration
+//! supplies the Java class for native object text and casts.
+//!
+//! Coroutine failures have separate logger, handback and protected-call boundaries.
+//! `KahluaThread.luaMainloop` logs before popping a frame, and after a handback it
+//! reads the closure of the resumer's surviving frame. `pcall(int)` checks frame
+//! depth on return and coroutine identity on exception. The `coroutinelogger`
+//! probes and the tail-resume record in `decoration` exercise these paths.
+//!
 //! What a host adds for itself is in [`host`]: a seeded `ZombRand` and `getTimestampMs`. They are not part of
 //! the profile, because the game installs them from Java and so a Kahlua built from the install has neither.
 
@@ -70,6 +88,8 @@ pub const DIALECT: Dialect = Dialect {
     pairs_snapshot: true,
     typed_table_names: true,
     tostring_writes_entries: true,
+    token_function_names: true,
+    java_error_messages: true,
 };
 
 /// What the install the profile was built from says about itself.

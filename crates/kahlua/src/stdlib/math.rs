@@ -49,7 +49,13 @@ pub fn register(lua: &mut Lua) -> Result<(), Error> {
         unary("tanh", strict::tanh),
     ];
     for (key, code) in functions {
-        lua.register_code(table, key, &format!("math.{key}"), code)?;
+        lua.register_java_code(
+            table,
+            key,
+            &format!("math.{key}"),
+            code,
+            crate::vm::JavaNativeIdentity::MathLib,
+        )?;
     }
     lua.set_global("math", Value::Table(table))
 }
