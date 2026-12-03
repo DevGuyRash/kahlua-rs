@@ -645,22 +645,6 @@ fn is_special(c: u16) -> bool {
     )
 }
 
-fn no_special_chars(pattern: &[u16]) -> bool {
-    !pattern.iter().copied().any(is_special)
-}
-
-/// `String.indexOf(String, int)`, on units.
-fn index_of(source: &[u16], target: &[u16], from: usize) -> Option<usize> {
-    if from >= source.len() {
-        return if target.is_empty() { Some(source.len()) } else { None };
-    }
-    if target.is_empty() {
-        return Some(from);
-    }
-    let last = source.len().checked_sub(target.len())?;
-    (from..=last).find(|&i| &source[i..i + target.len()] == target)
-}
-
 fn push_one_capture(
     ctx: &mut Ctx<'_>,
     matcher: &Matcher<'_>,
@@ -705,10 +689,12 @@ fn string_match(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 
 fn find_aux(ctx: &mut Ctx<'_>, find: bool) -> Result<Ret, Error> {
     let name = if find { "find" } else { "match" };
-    let source = string_arg(ctx, 1, name)?;
-    let pattern = string_arg(ctx, 2, name)?;
+    let source = ctx.check_str(1, name)?;
+    let pattern = ctx.check_str(2, name)?;
     let start = ctx.opt_number(3);
     let plain = ctx.arg(4).truthy();
+    let source = ctx.vm.heap.string(source);
+    let pattern = ctx.vm.heap.string(pattern);
     let len = source.len() as i32;
     // Kahlua counts a negative start back from the end without the usual `+ 1`.
     let mut init = start.map_or(0, |value| (value as i32).wrapping_sub(1));
@@ -719,13 +705,16 @@ fn find_aux(ctx: &mut Ctx<'_>, find: bool) -> Result<Ret, Error> {
     }
     let init = init as usize;
 
-    if find && (plain || no_special_chars(&pattern)) {
-        if let Some(position) = index_of(&source, &pattern, init) {
+    if find && (plain || !pattern.units().any(is_special)) {
+        if let Some(position) = source.index_of(pattern, init) {
+            let end = position + pattern.len();
             ctx.push(Value::Number((position + 1) as f64))?;
-            ctx.push(Value::Number((position + pattern.len()) as f64))?;
+            ctx.push(Value::Number(end as f64))?;
             return Ok(Ret::Values(2));
         }
     } else {
+        let source: Vec<_> = source.units().collect();
+        let pattern: Vec<_> = pattern.units().collect();
         let anchor = ascii(at(&pattern, 0)) == b'^';
         let p = usize::from(anchor);
         let mut matcher = Matcher::new(&source, &pattern);
@@ -1656,6 +1645,19 @@ mod tests {
         assert_eq!(call(&mut lua, "find", &[balanced, paren]), ["5", "26"]);
         let reversed = text(&mut lua, "%b)(");
         assert_eq!(call(&mut lua, "find", &[balanced, reversed]), ["nil"]);
+    }
+
+    #[test]
+    fn literal_find_uses_code_unit_positions_across_storage_widths() {
+        let mut lua = new_lua();
+        let wide = utf16(&mut lua, &[0xd800, 0xe9, 0x141, 0xe9]);
+        let latin = utf16(&mut lua, &[0xe9]);
+        let surrogate = utf16(&mut lua, &[0xd800]);
+        let empty = text(&mut lua, "");
+        assert_eq!(call(&mut lua, "find", &[wide, latin, number(3.0)]), ["4", "4"]);
+        assert_eq!(call(&mut lua, "find", &[wide, surrogate]), ["1", "1"]);
+        assert_eq!(call(&mut lua, "find", &[latin, surrogate]), ["nil"]);
+        assert_eq!(call(&mut lua, "find", &[wide, empty, number(9.0)]), ["5", "4"]);
     }
 
     /// Expected values from `tests/upstream/string.lua`.
