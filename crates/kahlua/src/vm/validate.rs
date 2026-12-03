@@ -52,6 +52,7 @@ impl Vm {
                 source: name.clone().unwrap_or_else(|| current.source.clone()),
                 code: super::decode::Program::load(current, &constants, self.heap.limit.is_some()),
                 constants,
+                constant_return: constant_return(current),
                 numeric_plans: if self.heap.limit.is_none() {
                     super::numeric::compile(current, self.dialect)
                 } else {
@@ -80,6 +81,24 @@ impl Vm {
             .collect::<Result<_, _>>()?;
         self.allocate_closure(root, env, upvalues)
     }
+}
+
+/// A literal load returned immediately has no effects and always executes two words.
+fn constant_return(proto: &Proto) -> Option<std::num::NonZeroU32> {
+    let &[load, ret, ..] = proto.code.as_slice() else {
+        return None;
+    };
+    if proto.is_vararg
+        || usize::from(proto.max_stack_size) > super::numeric::MAX_REGISTERS
+        || !matches!(op(load), OP_LOADK | OP_LOADBOOL)
+        || (op(load) == OP_LOADBOOL && c(load) != 0)
+        || op(ret) != OP_RETURN
+        || a(ret) != a(load)
+        || b(ret) != 2
+    {
+        return None;
+    }
+    std::num::NonZeroU32::new(load)
 }
 
 // Only executable words may be jump targets. SETLIST payloads and closure bindings are data.

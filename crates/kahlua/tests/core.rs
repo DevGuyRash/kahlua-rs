@@ -462,6 +462,37 @@ fn varargs_and_setlist_multiple_blocks() {
 }
 
 #[test]
+fn a_literal_call_counts_the_executed_load_and_return() {
+    let mut lua = new_lua();
+    let caller = load(
+        &mut lua,
+        proto(vec![abc(OP_CALL, 0, 1, 2), returned(0, 1)], vec![], 1, 1),
+    );
+    lua.pin(caller);
+    for (body, expected, steps) in [
+        (vec![abc(OP_LOADBOOL, 0, 1, 0), returned(0, 1)], Value::Bool(true), 4),
+        // LOADBOOL skips the first return. The next literal and its return both execute.
+        (
+            vec![
+                abc(OP_LOADBOOL, 0, 1, 1),
+                returned(0, 1),
+                abx(OP_LOADK, 0, 0),
+                returned(0, 1),
+            ],
+            Value::Number(17.0),
+            5,
+        ),
+        // The loaded and returned registers differ.
+        (vec![abc(OP_LOADBOOL, 0, 1, 0), returned(1, 1)], Value::Nil, 4),
+    ] {
+        let callee = load(&mut lua, proto(body, vec![number(17.0)], 2, 0));
+        let before = lua.instructions();
+        assert_eq!(lua.call(caller, &[callee]).unwrap(), [expected]);
+        assert_eq!(lua.instructions() - before, steps);
+    }
+}
+
+#[test]
 fn numeric_loop_and_generic_iterator() {
     fn iterator(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         let Value::Number(previous) = ctx.arg(2) else {

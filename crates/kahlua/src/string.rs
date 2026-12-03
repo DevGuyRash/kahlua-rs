@@ -49,6 +49,25 @@ impl LuaStr {
         }
     }
 
+    /// Java String.indexOf(String, int), with positions in UTF-16 code units.
+    pub(crate) fn index_of(&self, target: &Self, from: usize) -> Option<usize> {
+        let from = from.min(self.len());
+        let n = target.len();
+        if n == 0 {
+            return Some(from);
+        }
+        let offset = match (&self.units, &target.units) {
+            (Units::Latin1(s), Units::Latin1(t)) => s[from..].windows(n).position(|w| w[0] == t[0] && w == &**t),
+            (Units::Utf16(s), Units::Utf16(t)) => s[from..].windows(n).position(|w| w[0] == t[0] && w == &**t),
+            (Units::Utf16(s), Units::Latin1(t)) => s[from..]
+                .windows(n)
+                .position(|w| w[0] == u16::from(t[0]) && w.iter().zip(t.iter()).all(|(&a, &b)| a == u16::from(b))),
+            // A UTF-16 backing contains at least one unit that cannot occur in a Latin-1 string.
+            (Units::Latin1(_), Units::Utf16(_)) => None,
+        };
+        offset.map(|i| from + i)
+    }
+
     /// Whether this string is exactly these units.
     ///
     /// The interner compares every string it probes, so the representation is chosen once here
