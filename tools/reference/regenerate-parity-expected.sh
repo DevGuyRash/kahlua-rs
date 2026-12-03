@@ -6,7 +6,10 @@
 #
 #   UPSTREAM_CP  a classpath holding upstream Kahlua2's classes and its resources (stdlib.lbc, serialize.lua).
 #   GAME_DIR     a Project Zomboid install: the folder holding projectzomboid.jar and stdlib.lua.
-#   JAVA, JAVAC  the JDK to build and run with (default: java, javac).
+#   JAVA, JAVAC  the JDK that builds both runners and runs upstream (default: java, javac).
+#   GAME_JAVA    the runtime the game's probes run on (default: the install's own jre64/bin/java). The game ships
+#                its own Java, and its library (Unicode data, calendar, number formatting) is part of what the
+#                game answers, so a recording made on another Java is not the game's.
 #   WRAP         a command prefix for every JVM run, for a machine that guards them (default: none).
 #   PROBES       probes to regenerate (default: every tests/parity/*.lua), also takeable as arguments.
 #
@@ -49,7 +52,7 @@ stopped=0
 failed=0
 
 generate() {
-	local name=$1 classpath=$2 suffix=$3 directory=$4 release=$5
+	local name=$1 classpath=$2 suffix=$3 directory=$4 release=$5 runtime=$6
 	mkdir -p "$work/$name"
 	local probe script out code
 	run "$javac" --release "$release" -nowarn -proc:none -cp "$classpath" -d "$work/$name" "$runner"
@@ -68,7 +71,7 @@ generate() {
 			return 1
 		fi
 		out=$expected/$probe.$suffix.txt
-		(cd "$directory" && run "$java" -Duser.timezone=UTC -cp "$work/$name:$classpath" ReferenceRunner "$script") \
+		(cd "$directory" && run "$runtime" -Duser.timezone=UTC -cp "$work/$name:$classpath" ReferenceRunner "$script") \
 			>"$out.new" 2>"$out.err"
 		code=$?
 		if [ $code -eq 75 ]; then
@@ -109,12 +112,17 @@ settle() {
 	esac
 }
 if [ -n "${UPSTREAM_CP:-}" ]; then
-	generate upstream "$UPSTREAM_CP" kahlua2 "$root" "${UPSTREAM_RELEASE:-11}"
+	generate upstream "$UPSTREAM_CP" kahlua2 "$root" "${UPSTREAM_RELEASE:-11}" "$java"
 	settle $?
 fi
 if [ -n "${GAME_DIR:-}" ]; then
+	game_java=${GAME_JAVA:-$GAME_DIR/jre64/bin/java}
+	if [ ! -x "$game_java" ]; then
+		echo "no game runtime at $game_java: set GAME_JAVA to the java the game ships with" >&2
+		exit 2
+	fi
 	# The game's Kahlua reads its own stdlib from the working directory, so the run is made in the install.
-	generate game "$GAME_DIR/projectzomboid.jar" pz "$GAME_DIR" "${GAME_RELEASE:-25}"
+	generate game "$GAME_DIR/projectzomboid.jar" pz "$GAME_DIR" "${GAME_RELEASE:-25}" "$game_java"
 	settle $?
 fi
 if [ $failed -ne 0 ]; then
