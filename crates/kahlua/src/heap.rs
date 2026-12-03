@@ -323,12 +323,26 @@ impl Heap {
     /// each other's) overflows the game's Java stack, which a pcall catches; here, found by Brent's cycle
     /// detection, it raises "loop in gettable". Elsewhere, and for a `KahluaArray`, it is the table's own entry.
     pub(crate) fn get(&self, table: TableRef, key: Value) -> Result<Value, Error> {
+        self.walk(table, |held| held.rawget(key), || key.is_nil())
+    }
+
+    /// `get` for a key no table holds, such as a name never interned: nil, after walking the same chain, so a
+    /// chain that never ends still raises "loop in gettable" as the game's walk overflows its stack whatever
+    /// the key.
+    pub(crate) fn get_absent(&self, table: TableRef) -> Result<Value, Error> {
+        self.walk(table, |_| Value::Nil, || false)
+    }
+
+    /// The walk `get` makes: `read` of each table in turn, up the metatable chain while it answers nil and
+    /// `stop` (asked only then, so a hit costs nothing more) does not end the walk at the first table.
+    #[inline(always)]
+    fn walk(&self, table: TableRef, read: impl Fn(&Table) -> Value, stop: impl Fn() -> bool) -> Result<Value, Error> {
         let (mut current, mut marker) = (table, table);
         let (mut steps, mut power) = (0usize, 1usize);
         loop {
             let held = self.table(current);
-            let value = held.rawget(key);
-            if !value.is_nil() || !self.metatable_reads || key.is_nil() || held.is_array() {
+            let value = read(held);
+            if !value.is_nil() || !self.metatable_reads || stop() || held.is_array() {
                 return Ok(value);
             }
             let Some(next) = held.metatable() else {

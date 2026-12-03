@@ -29,3 +29,5 @@ closure	true	string	closure 0xID
 function	true	string	function 0xID
 a name lookup adds an entry	true	string	table 0xID
 a key's name lookup removes its entry	true	string	table 0xID
+array entry removed during the write	false
+array entry added during the write	false

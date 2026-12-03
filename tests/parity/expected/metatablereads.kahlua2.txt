@@ -13,5 +13,6 @@ self write	true
 two-cycle	true
 chain of 101	true	nil
 os.time through the metatable	false	string
-bytecodeloader through the metatable	false	string
+bytecodeloader through the metatable	false	Cannot invoke "se.krka.kahlua.vm.KahluaTable.rawget(Object)" because "<local3>" is null
+os.time on a cycle missing a field	true
 done

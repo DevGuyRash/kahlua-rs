@@ -262,32 +262,40 @@ impl Ctx<'_> {
         // The name first and the keys after it, as `KahluaUtil.tostring` calls `tableToString` before it takes
         // the table's iterator: a name lookup that runs Lua can add an entry, and the game lists it.
         let mut text = self.table_text(table)?;
-        let keys: Vec<Value> = self.heap().table(table).entries().map(|(key, _)| key).collect();
+        // The table's own iterator, as `table.pairs` makes it: over the keys as they are now for a
+        // `KahluaTableImpl`, over the live array for a `KahluaArray`.
+        let cursor = if self.heap().table(table).is_array() {
+            self.heap().new_userdata(crate::TableCursor::default())?
+        } else {
+            let keys: Vec<Value> = self.heap().table(table).entries().map(|(key, _)| key).collect();
+            let cursor = self.heap().new_userdata(crate::TableCursor::over_keys())?;
+            self.heap().set_userdata_slots(cursor, keys)?;
+            cursor
+        };
         // What is anchored on the stack while the entries are written comes off again, whatever happens, so
         // a caller of `Ctx::tostring` finds its own result area as it left it.
         let mark = self.vm.stack.len();
-        let written = self.write_entries(table, keys, &mut text);
+        let written = self.write_entries(table, cursor, &mut text);
         self.vm.stack_truncate(mark);
         written?;
         self.heap().intern_units(&text).map(Value::Str)
     }
 
-    /// "{ k=v, k=v }" for `tostring_with_entries`. The keys are held in a userdata on the stack, and each value,
-    /// read before its key's text is written as the game's iterator reads it, in a stack slot of its own: a
-    /// key's name lookup can run Lua, which can collect, and can even remove the entry it is a key of.
-    fn write_entries(&mut self, table: TableRef, keys: Vec<Value>, text: &mut Vec<u16>) -> Result<(), Error> {
-        let holder = self.heap().new_userdata(())?;
-        self.heap().set_userdata_slots(holder, keys)?;
-        self.push(Value::Userdata(holder))?;
+    /// "{ k=v, k=v }" for `tostring_with_entries`, walking `cursor` as the game's `KahluaUtil.tostring` walks
+    /// the table's iterator. The cursor is held on the stack, and each value, read when the iterator advances
+    /// and so before its key's text is written, in a stack slot of its own: a key's or value's name lookup can
+    /// run Lua, which can collect, and can change the table.
+    fn write_entries(&mut self, table: TableRef, cursor: crate::UdRef, text: &mut Vec<u16>) -> Result<(), Error> {
+        self.push(Value::Userdata(cursor))?;
         self.push(Value::Nil)?;
         let anchor = self.pushed() - 1;
         text.extend("{ ".encode_utf16());
-        for at in 0..self.heap().userdata_slots(holder).len() {
-            if at > 0 {
+        let mut first = true;
+        while let Some((key, entry)) = self.heap().next_pair(table, cursor) {
+            if !first {
                 text.extend(", ".encode_utf16());
             }
-            let key = self.heap().userdata_slots(holder)[at];
-            let entry = self.heap().rawget(table, key);
+            first = false;
             self.replace_pushed(anchor, entry)?;
             self.entry_text(text, key)?;
             text.push(u16::from(b'='));

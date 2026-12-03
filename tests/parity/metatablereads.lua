@@ -86,5 +86,10 @@ setmetatable(_G, { package = { classpath = "" } })
 local found, loaded = pcall(bytecodeloader, "missing")
 setmetatable(_G, nil)
 package = saved_package
-print("bytecodeloader through the metatable", found, type(loaded))
+print("bytecodeloader through the metatable", found, loaded)
+-- A field the date table lacks whose name no chunk has used (this file never writes it) is still looked for up
+-- the chain, so a table that is its own metatable fails the game's walk.
+local cyclic = { year = 2020, month = 3, day = 2, hour = 12, min = 0, sec = 0 }
+setmetatable(cyclic, cyclic)
+print("os.time on a cycle missing a field", (pcall(os.time, cyclic)))
 print("done")

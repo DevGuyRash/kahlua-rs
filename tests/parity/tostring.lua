@@ -77,3 +77,18 @@ local removing = setmetatable({}, { __index = function(self, field)
 end })
 holder[removing] = { Type = "Before" }
 show("a key's name lookup removes its entry", holder)
+
+-- A `table.newarray` is written by its own iterator, which reads the live array: an entry's name lookup that
+-- removes a later index and adds one past the end changes what is written after it.
+local array = table.newarray()
+array[1] = setmetatable({}, { __index = function(_, field)
+	if field == "Type" then
+		array[2] = nil
+		array[3] = 30
+		return "First"
+	end
+end })
+array[2] = 20
+local written = tostring(array)
+print("array entry removed during the write", string.find(written, "2=", 1, true) ~= nil)
+print("array entry added during the write", string.find(written, "3=30", 1, true) ~= nil)
