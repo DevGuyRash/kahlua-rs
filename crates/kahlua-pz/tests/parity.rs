@@ -16,21 +16,39 @@ use kahlua::Lua;
 #[path = "../../../tests/parity/harness.rs"]
 mod harness;
 
-/// Differences from the game's Kahlua that are accounted for: the probe, the start of the reference line
-/// (empty for the whole probe), and why. "by design" names a decision `docs/architecture.md` records; "core"
-/// names a difference that lives in `crates/kahlua`, each listed in the worker's report for routing.
+/// The game's argument check reads `missing argument #1 to 'sub'`; upstream's `KahluaUtil.getArg` leaves out the
+/// space (`#1to`), and this port prints upstream's.
+const SPACED: &str = "core: the game's argument check reads `missing argument #1 to 'sub'`, with the space upstream's \
+                      `#1to` lacks; this port prints upstream's";
+
+/// Java names the null variable in a NullPointerException's message from the class's debug information.
+const NAMED_LOCALS: &str = "core: Java names the variable in a NullPointerException's message from the class's debug \
+                            information, which the game's jar carries (`\"o\"`, `\"t\"`, `\"table\"`, \
+                            `\"firstDouble\"`) and upstream's build does not (`\"<parameter1>\"`, `\"<local2>\"`); this \
+                            port prints upstream's";
+
+/// The game's call of a nil names the function the call was in.
+const OBJECT_CALL: &str = "core: the game's call of a nil reads `Object tried to call nil in <function>`, naming the \
+                           function the call was in; this port prints upstream's `Tried to call nil`";
+
+/// The game's index error names the key.
+const INDEX_KEY: &str = "core: the game's index error names the key it was given (`attempted index: y of non-table: \
+                         null`); this port prints upstream's `attempted index of non-table: null`";
+
+/// The game fails an error raised in an `__index` metamethod with a NullPointerException.
+const METHOD_NAME_NULL: &str = "core: an error raised inside an `__index` function reaches the game's pcall as a \
+                                NullPointerException, `Method name is null`; this port hands back the error itself, \
+                                as upstream does";
+
+/// The game's `string.contains` refuses a missing second argument with its own message.
+const CONTAINS_ARITY: &str = "profile: the game's `string.contains` refuses one argument with `not enough arguments`; \
+                              this port's checks its second argument as the other natives do \
+                              (crates/kahlua-pz/src/natives.rs, `contains`)";
+
+/// Records both the game's Kahlua and this port print that read differently: the probe, the start both lines
+/// share, and why. "by design" names a decision `docs/architecture.md` records; "core"
+/// names a difference that lives in `crates/kahlua`, and "profile" one that lives in this crate.
 const KNOWN: &[(&str, &str, &str)] = &[
-    (
-        "globals",
-        "_G\tarray\t",
-        "by design: `array` is `se.krka.kahlua.test.UserdataArray`, a class from Kahlua2's own test tree that \
-         the game's jar carries and registers too, and that `Lua::new_bare` leaves out",
-    ),
-    (
-        "globals",
-        "array\t",
-        "by design: the same `UserdataArray`, listed key by key",
-    ),
     (
         "globals",
         "__classmetatables\t",
@@ -40,12 +58,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "globals",
         "_G other keys\t",
         "core: the one non-string key in `_G` is the `__classmetatables` entry",
-    ),
-    (
-        "globals",
-        "_G\tloadstream\t",
-        "core: `LuaCompiler.register` installs `loadstream`, which compiles a chunk from a Java InputStream; \
-         this port has no stream type to offer it",
     ),
     ("globals", "want\tloadstream\t", "core: the same `loadstream`"),
     (
@@ -125,6 +137,67 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "by design: HotSpot computes `Math.exp` with a platform intrinsic and this port uses fdlibm, so that \
          every machine agrees; the two differ in the last bit (docs/architecture.md, Math)",
     ),
+    ("coroutines", "create nil\t", SPACED),
+    ("decoration", "native string.sub own\t", SPACED),
+    ("decoration", "native string.sub none\t", SPACED),
+    ("decoration", "native string.rep own\t", NAMED_LOCALS),
+    ("decoration", "native string.rep none\t", NAMED_LOCALS),
+    ("decoration", "native table.insert own\t", NAMED_LOCALS),
+    ("decoration", "native table.insert none\t", NAMED_LOCALS),
+    ("decoration", "native table.concat own\t", NAMED_LOCALS),
+    ("decoration", "native table.concat none\t", NAMED_LOCALS),
+    ("decoration", "native unpack own\t", NAMED_LOCALS),
+    ("decoration", "native unpack none\t", NAMED_LOCALS),
+    ("decoration", "call a nil own\t", OBJECT_CALL),
+    ("decoration", "call a nil none\t", OBJECT_CALL),
+    ("decoration", "call a nil vararg\t", OBJECT_CALL),
+    ("decoration", "method on a table own\t", OBJECT_CALL),
+    ("decoration", "method on a table none\t", OBJECT_CALL),
+    ("decoration", "method on a table vararg\t", OBJECT_CALL),
+    ("decoration", "index a nil own\t", INDEX_KEY),
+    ("decoration", "index a nil none\t", INDEX_KEY),
+    ("decoration", "index a nil vararg\t", INDEX_KEY),
+    ("decoration", "metamethod\t", METHOD_NAME_NULL),
+    ("environment", "select a table\t", NAMED_LOCALS),
+    ("environment", "unpack nil\t", NAMED_LOCALS),
+    ("errors", "string.sub nil\t", SPACED),
+    ("errors", "string.sub no arguments\t", SPACED),
+    ("errors", "string.find nil pattern\t", SPACED),
+    ("errors", "for initial nil\t", NAMED_LOCALS),
+    ("errors", "string.rep no count\t", NAMED_LOCALS),
+    ("errors", "table.concat nil\t", NAMED_LOCALS),
+    ("errors", "table.insert nil\t", NAMED_LOCALS),
+    ("errors", "unpack nil\t", NAMED_LOCALS),
+    ("errors", "select string\t", NAMED_LOCALS),
+    ("errors", "call nil\t", OBJECT_CALL),
+    ("errors", "call nil global\t", OBJECT_CALL),
+    ("errors", "method missing\t", OBJECT_CALL),
+    ("errors", "index nil local\t", INDEX_KEY),
+    ("errors", "index nil global\t", INDEX_KEY),
+    ("errors", "index number\t", INDEX_KEY),
+    ("errors", "index boolean\t", INDEX_KEY),
+    ("errors", "index string key\t", INDEX_KEY),
+    ("errors", "method on nil\t", INDEX_KEY),
+    ("errors", "error in metamethod\t", METHOD_NAME_NULL),
+    ("format", "d nil\t", SPACED),
+    ("format", "d missing\t", SPACED),
+    ("format", "s nil\t", SPACED),
+    ("format", "s missing\t", SPACED),
+    ("format", "format nil\t", SPACED),
+    ("os", "date default format\t", SPACED),
+    ("os", "difftime one argument\t", SPACED),
+    ("os", "time empty table\t", NAMED_LOCALS),
+    ("os", "clock type\t", OBJECT_CALL),
+    ("os", "getTimestampMs type\t", OBJECT_CALL),
+    ("random", "random no self\t", SPACED),
+    ("strings", "sub nil\t", SPACED),
+    ("strings", "sub no index\t", SPACED),
+    ("strings", "split no separator\t", SPACED),
+    ("strings", "sort a string\t", SPACED),
+    ("strings", "rep no count\t", NAMED_LOCALS),
+    ("strings", "contains one argument\t", CONTAINS_ARITY),
+    ("tables", "insert nil table\t", NAMED_LOCALS),
+    ("tables", "concat nil\t", NAMED_LOCALS),
 ];
 
 /// The game's Kahlua decorates a message on its way out of the VM, which this port does not.
@@ -144,31 +217,131 @@ fn decorated(line: &str) -> bool {
     line.contains("java.lang.") || line.contains("se.krka.kahlua.")
 }
 
-/// A record the game decorated, against the record this port printed for it: the same fields, except that a
-/// field the game decorated may read differently. Every other field, the status and the type a record prints
-/// among them, is still compared, so a failure that became a success, or a record that went missing, is still a
-/// difference.
+/// Whether a word of a message is a Java class name the game's decoration adds.
+fn class_name(word: &str) -> bool {
+    word.starts_with("java.lang.") || word.starts_with("se.krka.kahlua.")
+}
+
+/// The message a field of the game's carries once its decoration is taken off: the class name of the exception
+/// that carried it at the end, the cause's class name at the front, and the cause's own `toString` after that
+/// (`java.lang.RuntimeException: `), which the game writes where an exception wraps another.
+fn undecorated(field: &str) -> &str {
+    let mut message = field;
+    if let Some((rest, last)) = message.rsplit_once(' ') {
+        if class_name(last) {
+            message = rest;
+        }
+    }
+    if let Some((first, rest)) = message.split_once(' ') {
+        if class_name(first) {
+            message = rest;
+        }
+    }
+    if let Some((first, rest)) = message.split_once(": ") {
+        if class_name(first) && !first.contains(' ') {
+            message = rest;
+        }
+    }
+    message
+}
+
+/// Whether the game's field reads as this port's once the decoration is taken off: exactly, or followed by the
+/// ` in <name>` the game adds at some sites. A field a probe wrote in brackets is compared inside them.
+fn same_message(theirs: &str, ours: &str) -> bool {
+    let (theirs, ours) = match (
+        theirs.strip_prefix('[').and_then(|t| t.strip_suffix(']')),
+        ours.strip_prefix('[').and_then(|o| o.strip_suffix(']')),
+    ) {
+        (Some(t), Some(o)) => (t, o),
+        _ => (theirs, ours),
+    };
+    let message = undecorated(theirs);
+    message == ours || message.strip_prefix(ours).is_some_and(|rest| rest.starts_with(" in "))
+}
+
+/// A record the game decorated, against the record this port printed for it: the same fields, where a field the
+/// game decorated reads as this port's once the decoration is taken off (`same_message`). Every other field, the
+/// status and the type a record prints among them, must be the same, so a failure that became a success, a
+/// different message, or a record that went missing is still a difference.
 fn decorated_record(reference: &str, mine: &str) -> Option<&'static str> {
-    if !decorated(reference) || mine == "<nothing>" {
+    if !decorated(reference) {
         return None;
     }
     let theirs: Vec<&str> = reference.split('\t').collect();
     let ours: Vec<&str> = mine.split('\t').collect();
-    let same = theirs.len() == ours.len() && theirs.iter().zip(&ours).all(|(t, o)| decorated(t) || t == o);
+    let same = theirs.len() == ours.len()
+        && theirs
+            .iter()
+            .zip(&ours)
+            .all(|(t, o)| t == o || (decorated(t) && same_message(t, o)));
     same.then_some("core: the game decorates a message on its way out of the VM; see `decorated` in this file")
 }
 
-fn check(probe: &str) {
+/// Records only the game prints: the probe, the start of the line, and why this port prints none.
+const ABSENT: &[(&str, &str, &str)] = &[
+    (
+        "globals",
+        "_G\tarray\t",
+        "by design: `array` is `se.krka.kahlua.test.UserdataArray`, a class from Kahlua2's own test tree that \
+         the game's jar carries and registers too, and that `Lua::new_bare` leaves out",
+    ),
+    (
+        "globals",
+        "array\t",
+        "by design: the same `UserdataArray`, listed key by key",
+    ),
+    (
+        "globals",
+        "_G\tloadstream\t",
+        "core: `LuaCompiler.register` installs `loadstream`, which compiles a chunk from a Java InputStream; \
+         this port has no stream type to offer it",
+    ),
+];
+
+fn accounted() -> harness::Accounted<'static> {
+    harness::Accounted {
+        known: KNOWN,
+        absent: ABSENT,
+        unordered: &[],
+        excused: &decorated_record,
+    }
+}
+
+/// What a probe printed under the profile, and what the game's Kahlua printed for it; `None` without an install
+/// to build the profile from.
+fn run(probe: &str) -> Option<(Vec<String>, Vec<String>)> {
     let expected = harness::recorded(probe, "pz");
-    let Some(game_dir) = kahlua_pz::find_game_dir() else {
+    let game_dir = kahlua_pz::find_game_dir()?;
+    let mut lua = kahlua_pz::profile(&game_dir).expect("the install builds a profile");
+    lua.gc_stress(std::env::var_os("KAHLUA_GC_STRESS").is_some());
+    Some((harness::run_probe(lua, probe), expected))
+}
+
+fn check(probe: &str) {
+    let Some((found, expected)) = run(probe) else {
         println!("{probe}: NOT RUN (no Project Zomboid install found; set KAHLUA_PZ_GAME_DIR)");
         return;
     };
-    let mut lua = kahlua_pz::profile(&game_dir).expect("the install builds a profile");
-    lua.gc_stress(std::env::var_os("KAHLUA_GC_STRESS").is_some());
-    let found = harness::run_probe(lua, probe);
-    let differences = harness::differences(probe, &found, &expected, KNOWN, &decorated_record);
+    let differences = harness::differences(probe, &found, &expected, &accounted());
     harness::report(probe, "the game's Kahlua", &found, &expected, differences);
+}
+
+/// Every entry of `KNOWN` and `ABSENT` still accounts for a difference.
+#[test]
+fn every_entry_accounts_for_a_difference() {
+    if kahlua_pz::find_game_dir().is_none() {
+        println!("NOT RUN (no Project Zomboid install found; set KAHLUA_PZ_GAME_DIR)");
+        return;
+    }
+    let accounted = accounted();
+    let used: Vec<(bool, usize)> = harness::probes()
+        .iter()
+        .flat_map(|probe| {
+            let (found, expected) = run(probe).expect("the install was found");
+            harness::used(probe, &found, &expected, &accounted)
+        })
+        .collect();
+    harness::assert_all_used(&accounted, &used);
 }
 
 macro_rules! probes {

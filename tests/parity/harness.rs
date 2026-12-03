@@ -181,45 +181,136 @@ fn paired(found: &[String], expected: &[String]) -> Vec<(Option<usize>, Option<u
     out
 }
 
-/// Every difference between what a probe printed and what the reference printed, as readable lines.
-///
-/// `known` holds the differences that are accounted for: the probe, the start of a line (empty for the whole
-/// probe), and why. `excused` may account for a pair of lines by comparing them (a suite's rule for what its
-/// reference adds that this port does not). Each accounted difference is printed with its reason, never hidden.
-pub fn differences(
-    probe: &str,
-    found: &[String],
-    expected: &[String],
-    known: &[(&str, &str, &str)],
-    excused: &dyn Fn(&str, &str) -> Option<&'static str>,
-) -> Vec<String> {
-    let known_reason = |line: &str| {
-        known
-            .iter()
-            .find(|(name, prefix, _)| *name == probe && (prefix.is_empty() || line.starts_with(prefix)))
-            .map(|(_, _, reason)| *reason)
-    };
-    let mut differences = Vec::new();
-    for (mine, theirs) in paired(found, expected) {
+/// What a suite accounts for, each entry with its reason. Every accounted difference is printed with that
+/// reason, never hidden, and nothing here can make a probe pass on output it did not print.
+pub struct Accounted<'a> {
+    /// Records both sides print and that read differently: the probe, the start of the record (its label and
+    /// whatever follows), and why. Both lines must start with it: an entry never excuses a record one side is
+    /// missing.
+    pub known: &'a [(&'a str, &'a str, &'a str)],
+    /// Records only the reference prints: the probe, the start of the line, and why this port prints none.
+    pub absent: &'a [(&'a str, &'a str, &'a str)],
+    /// Probes whose reference promises no order (upstream's tables iterate in their ConcurrentHashMap's order):
+    /// the probe and why. Their records are compared with the parts of each field, split at spaces and commas,
+    /// taken in sorted order, so every record and every part is still compared, only not their order.
+    pub unordered: &'a [(&'a str, &'a str)],
+    /// A suite's rule for a pair of lines both sides print (what its reference adds that this port does not).
+    pub excused: &'a dyn Fn(&str, &str) -> Option<&'static str>,
+}
+
+/// A line of an unordered probe, with the parts of each field after its label sorted.
+fn without_order(line: &str) -> String {
+    let mut fields = line.split('\t');
+    let mut out = fields.next().unwrap_or_default().to_owned();
+    for field in fields {
+        let mut parts: Vec<&str> = field.split([' ', ',']).filter(|part| !part.is_empty()).collect();
+        parts.sort_unstable();
+        out.push('\t');
+        out.push_str(&parts.join(" "));
+    }
+    out
+}
+
+/// What became of one difference.
+enum Outcome {
+    /// Accounted for by an entry of `known` (`false`) or `absent` (`true`), by its index there.
+    Entry(bool, usize),
+    /// Accounted for by the suite's `excused` rule.
+    Excused,
+    /// Not accounted for: the readable lines.
+    Difference(String),
+}
+
+/// Every difference between what a probe printed and what the reference printed, each with its outcome; an
+/// accounted one is printed with its reason, never hidden.
+fn outcomes(probe: &str, found: &[String], expected: &[String], accounted: &Accounted<'_>) -> Vec<Outcome> {
+    fn entry(list: &[(&str, &str, &str)], probe: &str, line: &str) -> Option<usize> {
+        list.iter()
+            .position(|(name, start, _)| *name == probe && line.starts_with(start))
+    }
+    let (found, expected): (Vec<String>, Vec<String>) =
+        match accounted.unordered.iter().find(|(name, _)| *name == probe) {
+            Some((_, reason)) => {
+                println!("    compared without order ({reason})");
+                (
+                    found.iter().map(|line| without_order(line)).collect(),
+                    expected.iter().map(|line| without_order(line)).collect(),
+                )
+            }
+            None => (found.to_vec(), expected.to_vec()),
+        };
+    let mut outcomes = Vec::new();
+    for (mine, theirs) in paired(&found, &expected) {
         let reference = theirs.map_or("<nothing>", |j| expected[j].as_str());
         let mine_line = mine.map_or("<nothing>", |i| found[i].as_str());
-        // Either side names the record, and one side may be missing it altogether.
-        let reason = excused(reference, mine_line)
-            .or_else(|| known_reason(reference))
-            .or_else(|| known_reason(mine_line));
-        if let Some(reason) = reason {
-            println!(
-                "    reference line {}: known difference ({reason})",
-                theirs.map_or(0, |j| j + 1)
-            );
-            continue;
+        let accounted_for = match (mine, theirs) {
+            (Some(_), Some(_)) => match (accounted.excused)(reference, mine_line) {
+                Some(reason) => Some((Outcome::Excused, reason)),
+                None => entry(accounted.known, probe, reference)
+                    .filter(|&k| entry(accounted.known, probe, mine_line) == Some(k))
+                    .map(|k| (Outcome::Entry(false, k), accounted.known[k].2)),
+            },
+            (None, Some(_)) => {
+                entry(accounted.absent, probe, reference).map(|k| (Outcome::Entry(true, k), accounted.absent[k].2))
+            }
+            _ => None,
+        };
+        let line = theirs.map_or(0, |j| j + 1);
+        match accounted_for {
+            Some((outcome, reason)) => {
+                println!("    reference line {line}: accounted for ({reason})");
+                outcomes.push(outcome);
+            }
+            None => outcomes.push(Outcome::Difference(format!(
+                "reference line {line}:\n      reference: {reference}\n      kahlua-rs: {mine_line}"
+            ))),
         }
-        differences.push(format!(
-            "reference line {}:\n      reference: {reference}\n      kahlua-rs: {mine_line}",
-            theirs.map_or(0, |j| j + 1),
-        ));
     }
-    differences
+    outcomes
+}
+
+/// Every difference that is not accounted for, as readable lines.
+pub fn differences(probe: &str, found: &[String], expected: &[String], accounted: &Accounted<'_>) -> Vec<String> {
+    outcomes(probe, found, expected, accounted)
+        .into_iter()
+        .filter_map(|outcome| match outcome {
+            Outcome::Difference(text) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The entries of `known` (`false`) and `absent` (`true`), by index, that account for one of this probe's
+/// differences. A suite checks with it that every entry still accounts for something, so none outlives the
+/// difference it was written for.
+pub fn used(probe: &str, found: &[String], expected: &[String], accounted: &Accounted<'_>) -> Vec<(bool, usize)> {
+    outcomes(probe, found, expected, accounted)
+        .into_iter()
+        .filter_map(|outcome| match outcome {
+            Outcome::Entry(absent, index) => Some((absent, index)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Fails, naming them, if any entry of `known` or `absent` accounted for nothing in `used`.
+pub fn assert_all_used(accounted: &Accounted<'_>, used: &[(bool, usize)]) {
+    let stale: Vec<String> = [(false, accounted.known), (true, accounted.absent)]
+        .into_iter()
+        .flat_map(|(absent, list)| {
+            list.iter()
+                .enumerate()
+                .filter(move |(index, _)| !used.contains(&(absent, *index)))
+                .map(move |(_, (probe, start, _))| {
+                    format!("{} {probe}: {start:?}", if absent { "ABSENT" } else { "KNOWN" })
+                })
+        })
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "these entries account for no difference any more; remove them:\n  {}",
+        stale.join("\n  ")
+    );
 }
 
 /// Fails the probe, naming every difference, unless there are none.
