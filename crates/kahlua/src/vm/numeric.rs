@@ -504,6 +504,18 @@ pub(super) struct Bindings<'a> {
 }
 
 impl LoadedProto {
+    // Keep literal decoding off the numeric call handlers' hot paths.
+    #[inline(never)]
+    fn literal_result(&self) -> Option<(Value, usize)> {
+        let load = self.constant_return?.get();
+        let value = if op(load) == OP_LOADK {
+            self.constants[bx(load) as usize]
+        } else {
+            Value::Bool(b(load) != 0)
+        };
+        Some((value, 2))
+    }
+
     pub(super) fn evaluate(
         &self,
         args: &[Value],
@@ -513,13 +525,7 @@ impl LoadedProto {
     ) -> Option<(Value, usize)> {
         let arity = if self.vararg { args.len() } else { self.params };
         let Some(plan) = self.numeric_plans.iter().find(|p| p.arity == arity) else {
-            let load = self.constant_return?.get();
-            let value = if op(load) == OP_LOADK {
-                self.constants[bx(load) as usize]
-            } else {
-                Value::Bool(b(load) != 0)
-            };
-            return Some((value, 2));
+            return self.literal_result();
         };
         if let Some(binding) = plan.select {
             if !matches!(
