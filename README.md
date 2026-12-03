@@ -41,7 +41,7 @@ kahlua -e 'print(6 * 7)'
 
 Kahlua2's own test suite runs against the port (`crates/kahlua/tests/upstream.rs`). The compiler's output is compared instruction by instruction with `luac5.1` and with listings from Kahlua2's own compiler. Numeric functions are compared bit for bit with the JDK. Parity probes in `tests/parity` are compared line by line with what upstream Kahlua2 and the game's Kahlua print when run on the JVM (`tools/reference`).
 
-On a real workload, a 54-scenario hermetic simulation written for Project Zomboid (ten seeded rounds each, every round fingerprinted), kahlua-rs with the game's profile gives the same fingerprint as the game's own Kahlua in 53 scenarios and the same outcome in all 54:
+An earlier benchmark ran 54 ZedWatch scenarios for ten seeded rounds each. With the game's profile, kahlua-rs matched the game's outcomes in all 54 scenarios and its fingerprints in 53. The table gives elapsed times from that run. [Historical timings](https://github.com/DevGuyRash/kahlua-rs/commit/f1d2d535f4067949ff02964e331521a3e20c3f86)
 
 | Runtime | Fingerprints matching the game's Kahlua | One worker | Two workers |
 |---|---|---|---|
@@ -49,7 +49,9 @@ On a real workload, a 54-scenario hermetic simulation written for Project Zomboi
 | kahlua-rs | 53 of 54 | 704 s | 372 s |
 | LuaJIT 2.1 | 16 of 54 | 229 s | |
 
-The one difference is a scenario that leans on `sin`, `cos`, `exp` and `^`, where HotSpot's intrinsics and `StrictMath` can disagree in the last bit. LuaJIT orders a sort's equal elements differently and computes its math differently, so most of its fingerprints differ and three scenarios end differently. LuaJIT is still about three times faster; closing that gap is the work in progress.
+The differing kahlua-rs fingerprint came from a scenario that uses `sin`, `cos`, `exp` and `^`, where HotSpot's intrinsics and `StrictMath` can disagree in the last bit. LuaJIT orders a sort's equal elements differently and computes its math differently, so most of its fingerprints differed and three scenarios ended differently.
+
+At `745b170`, a one-worker comparison used ten rounds of `sprinter-behind`. Every runtime produced the game's fingerprint and made the same 1,000 decisions. Across seven fresh CLI runs per configuration, median elapsed time was 2.319 s for the regular kahlua-rs release and 2.150 s for a profile-guided build trained on other scenarios. LuaJIT took 0.970 s with tracing enabled and 0.981 s with `-joff`.
 
 The port departs from Kahlua2 on purpose in a few places, each documented where it happens:
 
