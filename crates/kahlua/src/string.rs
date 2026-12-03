@@ -50,22 +50,26 @@ impl LuaStr {
     }
 
     /// Java String.indexOf(String, int), with positions in UTF-16 code units.
-    pub(crate) fn index_of(&self, target: &Self, from: usize) -> Option<usize> {
+    pub(crate) fn index_of(
+        &self,
+        target: &Self,
+        from: usize,
+        poll: impl Fn() -> Result<(), crate::Error>,
+    ) -> Result<Option<usize>, crate::Error> {
         let from = from.min(self.len());
-        let n = target.len();
-        if n == 0 {
-            return Some(from);
+        if target.is_empty() {
+            return Ok(Some(from));
         }
         let offset = match (&self.units, &target.units) {
-            (Units::Latin1(s), Units::Latin1(t)) => s[from..].windows(n).position(|w| w[0] == t[0] && w == &**t),
-            (Units::Utf16(s), Units::Utf16(t)) => s[from..].windows(n).position(|w| w[0] == t[0] && w == &**t),
-            (Units::Utf16(s), Units::Latin1(t)) => s[from..]
-                .windows(n)
-                .position(|w| w[0] == u16::from(t[0]) && w.iter().zip(t.iter()).all(|(&a, &b)| a == u16::from(b))),
+            (Units::Latin1(s), Units::Latin1(t)) => find_units(&s[from..], t, t[0], poll, |a, b| a == b)?,
+            (Units::Utf16(s), Units::Utf16(t)) => find_units(&s[from..], t, t[0], poll, |a, b| a == b)?,
+            (Units::Utf16(s), Units::Latin1(t)) => find_units(&s[from..], t, u16::from(t[0]), poll, |a, b| {
+                a.iter().zip(b).all(|(&x, &y)| x == u16::from(y))
+            })?,
             // A UTF-16 backing contains at least one unit that cannot occur in a Latin-1 string.
             (Units::Latin1(_), Units::Utf16(_)) => None,
         };
-        offset.map(|i| from + i)
+        Ok(offset.map(|i| from + i))
     }
 
     /// Whether this string is exactly these units.
@@ -117,6 +121,55 @@ impl LuaStr {
         let hash = (hash ^ (hash >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
         hash ^ (hash >> 33)
     }
+}
+
+fn find_units<S: PartialEq, T>(
+    source: &[S],
+    target: &[T],
+    first: S,
+    poll: impl Fn() -> Result<(), crate::Error>,
+    equal: impl Fn(&[S], &[T]) -> bool,
+) -> Result<Option<usize>, crate::Error> {
+    const BLOCK: usize = 256;
+    let Some(last) = source.len().checked_sub(target.len()) else {
+        return Ok(None);
+    };
+    if source.len() <= BLOCK {
+        return Ok(source
+            .windows(target.len())
+            .position(|s| s[0] == first && equal(s, target)));
+    }
+    // A block of candidate starts can compare at most BLOCK * BLOCK prefix units.
+    // Compare a long suffix in pieces of the same size so a single candidate can be interrupted.
+    let (prefix, rest) = target.split_at(target.len().min(BLOCK));
+    for start in (0..=last).step_by(BLOCK) {
+        if start != 0 {
+            poll()?;
+        }
+        let end = start + (last - start).min(BLOCK - 1);
+        let candidates = &source[start..=end];
+        if !candidates.contains(&first) {
+            continue;
+        }
+        'candidate: for (i, unit) in candidates.iter().enumerate() {
+            if *unit != first {
+                continue;
+            }
+            let pos = start + i;
+            let (head, tail) = source[pos..pos + target.len()].split_at(prefix.len());
+            if !equal(head, prefix) {
+                continue;
+            }
+            for (a, b) in tail.chunks(BLOCK * BLOCK).zip(rest.chunks(BLOCK * BLOCK)) {
+                poll()?;
+                if !equal(a, b) {
+                    continue 'candidate;
+                }
+            }
+            return Ok(Some(pos));
+        }
+    }
+    Ok(None)
 }
 
 #[derive(Default)]
@@ -180,6 +233,24 @@ impl Interner {
 mod tests {
     use super::*;
     use crate::Heap;
+
+    #[test]
+    fn literal_find_observes_interrupts_between_candidates_and_within_a_long_match() {
+        let mut heap = Heap::default();
+        let source = heap.intern(&format!("{}b", "a".repeat(300_000))).unwrap();
+        let suffix = heap.intern("b").unwrap();
+        for needle in [suffix, source] {
+            let polled_once = std::cell::Cell::new(false);
+            let result = heap.string(source).index_of(heap.string(needle), 0, || {
+                if polled_once.replace(true) {
+                    Err(crate::Error::of(crate::ErrorKind::Interrupt, "interrupted"))
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(result.unwrap_err().kind, crate::ErrorKind::Interrupt);
+        }
+    }
 
     #[test]
     fn interning_compact_storage_and_utf16_units() {

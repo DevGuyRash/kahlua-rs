@@ -179,7 +179,7 @@ pub(super) fn batch(vm: &mut Vm, window: &mut Window) -> Result<Option<u32>, Err
         };
         window.pc = pc;
         // The PC span includes skipped words and excludes the bytecode of
-        // inlined numeric callees. Apply both adjustments at the block exit.
+        // inlined callees. Apply both adjustments at the block exit.
         vm.remaining = vm
             .remaining
             .saturating_sub((pc - start - cx.skipped) as u64 + cx.extra_steps);

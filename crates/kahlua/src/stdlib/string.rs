@@ -645,6 +645,17 @@ fn is_special(c: u16) -> bool {
     )
 }
 
+fn has_special_chars(ctx: &Ctx<'_>, pattern: &crate::LuaStr) -> Result<bool, Error> {
+    let mut units = pattern.units();
+    while units.len() > 4096 {
+        if units.by_ref().take(4096).any(is_special) {
+            return Ok(true);
+        }
+        ctx.poll_interrupt()?;
+    }
+    Ok(units.any(is_special))
+}
+
 fn push_one_capture(
     ctx: &mut Ctx<'_>,
     matcher: &Matcher<'_>,
@@ -705,8 +716,10 @@ fn find_aux(ctx: &mut Ctx<'_>, find: bool) -> Result<Ret, Error> {
     }
     let init = init as usize;
 
-    if find && (plain || !pattern.units().any(is_special)) {
-        if let Some(position) = source.index_of(pattern, init) {
+    if find && (plain || !has_special_chars(ctx, pattern)?) {
+        let position = source.index_of(pattern, init, || ctx.poll_interrupt())?;
+        ctx.poll_interrupt()?;
+        if let Some(position) = position {
             let end = position + pattern.len();
             ctx.push(Value::Number((position + 1) as f64))?;
             ctx.push(Value::Number(end as f64))?;
@@ -1658,6 +1671,19 @@ mod tests {
         assert_eq!(call(&mut lua, "find", &[wide, surrogate]), ["1", "1"]);
         assert_eq!(call(&mut lua, "find", &[latin, surrogate]), ["nil"]);
         assert_eq!(call(&mut lua, "find", &[wide, empty, number(9.0)]), ["5", "4"]);
+    }
+
+    #[test]
+    fn literal_find_keeps_matches_across_search_blocks() {
+        let mut lua = new_lua();
+        let source = text(&mut lua, &format!("{}{}!", "x".repeat(255), "a".repeat(300)));
+        let short = text(&mut lua, "xaa");
+        let long = text(&mut lua, &format!("{}!", "a".repeat(300)));
+        assert_eq!(
+            call(&mut lua, "find", &[source, short, number(1.0), Value::Bool(true)]),
+            ["255", "257"]
+        );
+        assert_eq!(call(&mut lua, "find", &[source, long]), ["256", "556"]);
     }
 
     /// Expected values from `tests/upstream/string.lua`.
