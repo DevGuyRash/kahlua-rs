@@ -8,21 +8,6 @@ if (( $# == 0 )); then
 fi
 
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
-compiler=${RUSTC:-${CARGO_BUILD_RUSTC:-rustc}}
-version=$(cd -- "$repo" && "$compiler" -vV)
-host=$(sed -n 's/^host: //p' <<< "$version")
-llvm=$(sed -n 's/^LLVM version: //p' <<< "$version")
-sysroot=$(cd -- "$repo" && "$compiler" --print sysroot)
-profdata=${LLVM_PROFDATA:-"$sysroot/lib/rustlib/$host/bin/llvm-profdata"}
-if ! tool_version=$("$profdata" --version); then
-    echo "Install llvm-tools-preview with rustup, or set LLVM_PROFDATA to llvm-profdata from LLVM $llvm." >&2
-    exit 1
-fi
-if [[ $(sed -n 's/.*LLVM version \([0-9.]*\).*/\1/p' <<< "$tool_version") != "$llvm" ]]; then
-    echo "This rustc uses LLVM $llvm. Set LLVM_PROFDATA to the matching llvm-profdata." >&2
-    exit 1
-fi
-
 out=${CARGO_TARGET_DIR:-"$repo/target"}/pgo-release
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
@@ -37,16 +22,48 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir "$scratch/raw"
 
-# Cargo uses the unit separator between encoded flags, so the profile path can contain spaces.
-sep=$'\x1f'
-flags=${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$sep}
-if [[ ! ${CARGO_ENCODED_RUSTFLAGS+x} && -n ${RUSTFLAGS:-} ]]; then
-    read -r -d '' -a words <<< "$RUSTFLAGS" || :
-    if (( ${#words[@]} )); then printf -v flags '%s\x1f' "${words[@]}"; fi
+# Cargo gives build scripts the effective target flags after resolving config and environment.
+mkdir "$scratch/probe"
+cat > "$scratch/probe/Cargo.toml" <<'TOML'
+[workspace]
+[package]
+name = "kahlua-pgo-config"
+version = "0.0.0"
+edition = "2021"
+[lib]
+path = "lib.rs"
+TOML
+touch "$scratch/probe/lib.rs"
+cat > "$scratch/probe/build.rs" <<'RUST'
+fn main() {
+    let mut flags = std::env::var_os("CARGO_ENCODED_RUSTFLAGS").unwrap();
+    flags.push("\0");
+    std::fs::write("rustflags", flags.as_encoded_bytes()).unwrap();
+}
+RUST
+probe() (
+    cd -- "$repo"
+    cargo rustc --quiet --release --offline --manifest-path "$scratch/probe/Cargo.toml" \
+        --target-dir "$scratch/cargo" "$@"
+)
+cargo_host=$(cd -- "$repo" && cargo -vV | sed -n 's/^host: //p')
+version=$(probe --target "$cargo_host" -- -vV)
+host=$(sed -n 's/^host: //p' <<< "$version")
+llvm=$(sed -n 's/^LLVM version: //p' <<< "$version")
+sysroot=$(probe --target "$host" -- --print sysroot)
+IFS= read -r -d '' flags < "$scratch/probe/rustflags"
+profdata=${LLVM_PROFDATA:-"$sysroot/lib/rustlib/$host/bin/llvm-profdata"}
+if ! tool_version=$("$profdata" --version); then
+    echo "Install llvm-tools-preview with rustup, or set LLVM_PROFDATA to llvm-profdata from LLVM $llvm." >&2
+    exit 1
+fi
+if [[ $(sed -n 's/.*LLVM version \([0-9.]*\).*/\1/p' <<< "$tool_version") != "$llvm" ]]; then
+    echo "This rustc uses LLVM $llvm. Set LLVM_PROFDATA to the matching llvm-profdata." >&2
+    exit 1
 fi
 build() (
     cd -- "$repo"
-    RUSTC="$compiler" CARGO_ENCODED_RUSTFLAGS="$flags$1" cargo build --release --workspace --locked --offline \
+    CARGO_ENCODED_RUSTFLAGS="${flags:+$flags$'\x1f'}$1" cargo build --release --workspace --locked --offline \
         --target "$host" --target-dir "$scratch/cargo"
 )
 
