@@ -79,6 +79,7 @@ pub(crate) struct LoadedProto {
     pub source: Arc<str>,
     code: decode::Program,
     pub constants: Box<[Value]>,
+    constant_return: Option<std::num::NonZeroU32>,
     numeric_plans: Box<[numeric::NumericPlan]>,
     pub children: Box<[ProtoRef]>,
     pub lines: Box<[u32]>,
