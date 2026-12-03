@@ -3,7 +3,9 @@ mod decode;
 mod execute;
 mod meta;
 mod numeric;
+#[allow(unsafe_code)]
 mod registers;
+#[allow(unsafe_code)]
 mod threaded;
 mod validate;
 use registers::Registers;
@@ -20,6 +22,7 @@ use crate::{
 };
 
 pub use context::Ctx;
+pub(crate) use decode::PackedCache;
 pub(crate) use meta::Name;
 
 pub type NativeFn = fn(&mut Ctx<'_>) -> Result<Ret, Error>;
@@ -237,6 +240,15 @@ const MAX_NATIVE_DEPTH: usize = 200;
 pub(crate) struct Vm {
     pub heap: Heap,
     pub field_slots: Box<[usize; 1024]>,
+    #[cfg(all(
+        feature = "native-templates",
+        target_arch = "x86_64",
+        target_os = "linux",
+        target_pointer_width = "64",
+        not(miri)
+    ))]
+    pub(crate) code_arena: threaded::templates::CodeArena,
+    pub(crate) packed_cache: PackedCache,
     pub globals: TableRef,
     pub registry: TableRef,
     pub metatables: [Option<TableRef>; 8],

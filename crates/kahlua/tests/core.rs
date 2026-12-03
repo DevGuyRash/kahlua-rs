@@ -1718,3 +1718,25 @@ fn literal_field_fallback_and_setlist_payload_retain_their_original_operands() {
         Value::Number(91.0)
     );
 }
+
+#[test]
+fn arithmetic_guard_spends_exactly_the_executed_bytecode() {
+    let mut lua = new_lua();
+    let function = load(
+        &mut lua,
+        proto(
+            vec![abc(OP_MOVE, 1, 0, 0), abc(OP_ADD, 1, 1, BITRK), abc(OP_RETURN, 1, 2, 0)],
+            vec![Constant::Number(2.0)],
+            2,
+            1,
+        ),
+    );
+    let _pin = lua.pin(function);
+    let text = string(&mut lua, "3");
+    let _text = lua.pin(text);
+    for input in [Value::Number(3.0), text] {
+        let before = lua.instructions();
+        assert_eq!(lua.call(function, &[input]).unwrap(), [Value::Number(5.0)]);
+        assert_eq!(lua.instructions() - before, 3);
+    }
+}

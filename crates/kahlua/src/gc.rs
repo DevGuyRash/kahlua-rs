@@ -123,6 +123,14 @@ impl Vm {
                 }
                 Edge::Proto(reference) if heap.protos.mark(reference.into()) => {
                     let proto = heap.protos.get(reference.into());
+                    #[cfg(all(
+                        feature = "native-templates",
+                        target_arch = "x86_64",
+                        target_os = "linux",
+                        target_pointer_width = "64",
+                        not(miri)
+                    ))]
+                    self.code_arena.mark(proto);
                     gray.extend(proto.constants.iter().copied().map(Edge::Value));
                     gray.extend(proto.children.iter().copied().map(Edge::Proto));
                 }
@@ -136,6 +144,7 @@ impl Vm {
             }
         }
 
+        heap.field_values.clear();
         heap.bytes -= heap.strings.sweep(crate::LuaStr::payload_size)
             + heap.tables.sweep(crate::Table::allocation_size)
             + heap.closures.sweep(crate::vm::LuaClosure::allocation_size)
@@ -146,6 +155,14 @@ impl Vm {
             + heap.protos.sweep(crate::vm::LoadedProto::allocation_size);
         heap.interner.sweep(&heap.strings);
         heap.allocated = 0;
+        #[cfg(all(
+            feature = "native-templates",
+            target_arch = "x86_64",
+            target_os = "linux",
+            target_pointer_width = "64",
+            not(miri)
+        ))]
+        self.code_arena.sweep();
         self.collect_requested = false;
         self.pause();
     }
@@ -166,6 +183,34 @@ mod tests {
         fn drop(&mut self) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn field_cache_rejects_recycled_table_and_string_slots() {
+        let mut lua = Lua::new_bare();
+        let read = lua.load("local t,k = ...; return t[k]", "read field").unwrap();
+        let _read = lua.pin(read);
+        lua.gc_collect();
+
+        let old = lua.create_table().unwrap();
+        let old_key = lua.heap_mut().intern("field before collection").unwrap();
+        lua.heap_mut()
+            .rawset(old, Value::Str(old_key), Value::Number(42.0))
+            .unwrap();
+        assert_eq!(
+            lua.call(read, &[Value::Table(old), Value::Str(old_key)]).unwrap(),
+            [Value::Number(42.0)]
+        );
+
+        lua.gc_collect();
+        let new = lua.create_table().unwrap();
+        let new_key = lua.heap_mut().intern("field after collection").unwrap();
+        assert_eq!(new.index, old.index);
+        assert_eq!(new_key.index, old_key.index);
+        assert_eq!(
+            lua.call(read, &[Value::Table(new), Value::Str(new_key)]).unwrap(),
+            [Value::Nil]
+        );
     }
 
     #[test]

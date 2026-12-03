@@ -294,10 +294,10 @@ impl Vm {
         Ok(())
     }
 
-    /// Fixed-parameter Lua calls can install the new window while the caller,
-    /// closure and prototype are already in hand. An open register in the
-    /// argument area needs the separate frame storage provided by push_call.
-    fn enter_fixed(
+    /// Packed, memory-limited code installs a fixed frame and returns to the
+    /// safe point so its stack charge can trigger a collection. A capture in
+    /// the argument area needs the separate storage provided by push_call.
+    fn enter_fixed_limited(
         &mut self,
         window: &mut Window,
         function: FnRef,
@@ -791,42 +791,6 @@ impl Vm {
             .pc = window.pc;
     }
 
-    /// Deliver a fixed Lua return directly into the calling Lua frame.
-    fn return_to_lua(&mut self, window: &mut Window, start: usize, count: usize) -> bool {
-        let co = &mut self.running;
-        let Some([caller, callee]) = co.frames.last_chunk::<2>() else {
-            return false;
-        };
-        let ReturnTo::Registers {
-            dest,
-            count: Some(wanted),
-        } = callee.return_to
-        else {
-            return false;
-        };
-        if self.heap.limit.is_some() || co.open.last().is_some_and(|&(i, _)| i >= callee.base) {
-            return false;
-        }
-        let dest = caller.base + usize::from(dest);
-        let wanted = usize::from(wanted);
-        let fixed = caller.base + caller.registers;
-        let len = fixed.max(dest + wanted);
-        if len + caller.slack > self.max_stack {
-            return false;
-        }
-        let old = self.stack.len();
-        let bytes = self.heap.bytes - size_of::<Frame>();
-        let Some(bytes) = bytes.checked_add(len.saturating_sub(old) * size_of::<Value>()) else {
-            return false;
-        };
-        self.heap.bytes = bytes - old.saturating_sub(len) * size_of::<Value>();
-        co.frames.pop();
-        co.frames.last_mut().unwrap().top = fixed;
-        self.stack.store_results(dest, start, count.min(wanted), len);
-        *window = self.load_window();
-        true
-    }
-
     /// Run Lua frames until the outer loop must handle a continuation, native call or error.
     fn run_lua_frames(&mut self) -> Result<(), Error> {
         let mut window = self.load_window();
@@ -1015,9 +979,13 @@ impl Vm {
                         }
                     };
                     let fun = self.get(ra);
-                    if let (Value::Function(function), ReturnTo::Registers { dest, count }) = (fun, to) {
-                        if !function.is_native() && self.enter_fixed(window, function, dest, nargs, count)? {
-                            continue;
+                    if self.heap.limit.is_some() {
+                        if let (Value::Function(function), ReturnTo::Registers { dest, count }) = (fun, to) {
+                            if !function.is_native()
+                                && self.enter_fixed_limited(window, function, dest, nargs, count)?
+                            {
+                                continue;
+                            }
                         }
                     }
                     self.store_pc(window);
@@ -1036,9 +1004,6 @@ impl Vm {
                     } else {
                         b(i) as usize - 1
                     };
-                    if b(i) != 0 && self.return_to_lua(window, ra, count) {
-                        continue;
-                    }
                     self.store_pc(window);
                     let to = self.active().frames.last().unwrap().return_to;
                     self.finish(ra, count)?;

@@ -11,10 +11,14 @@ repository.workspace = true
 name = "kahlua"
 path = "src/main.rs"
 
+[features]
+default = ["native-templates"]
+native-templates = ["kahlua/native-templates"]
+
 [dependencies]
-kahlua = { path = "../kahlua" }
+kahlua = { path = "../kahlua", default-features = false }
 kahlua-compiler = { path = "../kahlua-compiler" }
-kahlua-pz = { path = "../kahlua-pz" }
+kahlua-pz = { path = "../kahlua-pz", default-features = false }
 
 [lints]
 workspace = true

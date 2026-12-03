@@ -24,6 +24,17 @@ impl Vm {
         let name: Option<std::sync::Arc<str>> = (!chunk_name.is_empty()).then(|| chunk_name.into());
         let mut seen = std::collections::HashMap::new();
         let mut pending = vec![(proto, 0)];
+        #[cfg(all(
+            feature = "native-templates",
+            target_arch = "x86_64",
+            target_os = "linux",
+            target_pointer_width = "64",
+            not(miri)
+        ))]
+        let (mut native, native_capacity) = (
+            super::threaded::templates::PendingCode::default(),
+            self.code_arena.capacity(),
+        );
         let root = loop {
             let (current, next) = pending.last_mut().expect("root prototype is pending");
             if let Some(child) = current.protos.get(*next) {
@@ -34,7 +45,7 @@ impl Vm {
                 continue;
             }
             let (current, _) = pending.pop().unwrap();
-            validate(current)?;
+            let checked = validate(current)?;
             let root = pending.is_empty();
             let constants = current
                 .constants
@@ -50,7 +61,7 @@ impl Vm {
                 .collect::<Result<Box<[_]>, Error>>()?;
             let loaded = LoadedProto {
                 source: name.clone().unwrap_or_else(|| current.source.clone()),
-                code: super::decode::Program::load(current, &constants, self.heap.limit.is_some()),
+                code: super::decode::Program::load(checked, &constants, self.heap.limit.is_some()),
                 constants,
                 numeric_plans: if self.heap.limit.is_none() {
                     super::numeric::compile(current, self.dialect)
@@ -68,8 +79,26 @@ impl Vm {
                 registers: current.max_stack_size.into(),
                 upvalues: current.num_upvalues.into(),
             };
+            #[cfg(all(
+                feature = "native-templates",
+                target_arch = "x86_64",
+                target_os = "linux",
+                target_pointer_width = "64",
+                not(miri)
+            ))]
+            let entries = native.stage(checked, &loaded, native_capacity);
             let bytes = loaded.allocation_size();
             let reference = self.heap.new_proto(loaded, bytes)?;
+            #[cfg(all(
+                feature = "native-templates",
+                target_arch = "x86_64",
+                target_os = "linux",
+                target_pointer_width = "64",
+                not(miri)
+            ))]
+            if let Some(entries) = entries {
+                native.register(reference, entries);
+            }
             if root {
                 break reference;
             }
@@ -78,12 +107,30 @@ impl Vm {
         let upvalues = (0..proto.num_upvalues)
             .map(|_| self.heap.new_upvalue(UpValue::Closed(Value::Nil), 0))
             .collect::<Result<_, _>>()?;
-        self.allocate_closure(root, env, upvalues)
+        let closure = self.allocate_closure(root, env, upvalues)?;
+        #[cfg(all(
+            feature = "native-templates",
+            target_arch = "x86_64",
+            target_os = "linux",
+            target_pointer_width = "64",
+            not(miri)
+        ))]
+        self.code_arena.publish(native, &mut self.heap.protos);
+        Ok(closure)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Validated<'a>(&'a Proto);
+
+impl<'a> Validated<'a> {
+    pub(super) fn proto(self) -> &'a Proto {
+        self.0
     }
 }
 
 // Only executable words may be jump targets. SETLIST payloads and closure bindings are data.
-fn validate(proto: &Proto) -> Result<(), Error> {
+fn validate(proto: &Proto) -> Result<Validated<'_>, Error> {
     let invalid = || Error::runtime("invalid bytecode");
     if proto.max_stack_size == 0 || proto.num_params > proto.max_stack_size || proto.code.is_empty() {
         return Err(invalid());
@@ -182,5 +229,5 @@ fn validate(proto: &Proto) -> Result<(), Error> {
     {
         return Err(invalid());
     }
-    Ok(())
+    Ok(Validated(proto))
 }

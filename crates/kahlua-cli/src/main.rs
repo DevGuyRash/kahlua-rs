@@ -5,6 +5,8 @@
 //! limits were asked for. Every worker goes through [`kahlua::pool`], so a single run and a
 //! many-worker run see exactly the same environment.
 
+#![forbid(unsafe_code)]
+
 use std::{
     io::Write,
     path::{Path, PathBuf},

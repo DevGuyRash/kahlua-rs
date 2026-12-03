@@ -1,6 +1,7 @@
 macro_rules! references {
     ($($name:ident),+ $(,)?) => {$(
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+        #[repr(C)]
         pub struct $name {
             pub(crate) index: u32,
             #[cfg(debug_assertions)]
@@ -42,17 +43,18 @@ impl From<StrRef> for FieldKey {
     }
 }
 
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Value {
     #[default]
-    Nil,
-    Bool(bool),
-    Number(f64),
-    Str(StrRef),
-    Table(TableRef),
-    Function(FnRef),
-    Thread(CoRef),
-    Userdata(UdRef),
+    Nil = 0,
+    Bool(bool) = 1,
+    Number(f64) = 2,
+    Str(StrRef) = 3,
+    Table(TableRef) = 4,
+    Function(FnRef) = 5,
+    Thread(CoRef) = 6,
+    Userdata(UdRef) = 7,
 }
 
 const _: () = assert!(std::mem::size_of::<Value>() == 16);

@@ -65,6 +65,15 @@ impl Lua {
         let mut lua = Self {
             vm: Vm {
                 field_slots: Box::new([0; 1024]),
+                #[cfg(all(
+                    feature = "native-templates",
+                    target_arch = "x86_64",
+                    target_os = "linux",
+                    target_pointer_width = "64",
+                    not(miri)
+                ))]
+                code_arena: Default::default(),
+                packed_cache: Default::default(),
                 heap,
                 globals,
                 registry,

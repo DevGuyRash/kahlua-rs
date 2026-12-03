@@ -746,3 +746,95 @@ fn fixed_lua_returns_match_general_delivery_and_release_the_same_storage() {
         [N(10.0), N(11.0), N(12.0), Nil, N(90.0), Nil, Nil, N(32.0), N(32.0)]
     );
 }
+
+#[test]
+fn dispatch_guard_exits_preserve_varargs_results_and_the_original_instruction_count() {
+    let source = r#"
+        local function apply(t, k, add, ...)
+            local x = t[k] + 1
+            local y = x * 2
+            return y + add, x, ...
+        end
+        local function relay(depth, ...)
+            if depth == 0 then return apply(...) end
+            return relay(depth - 1, ...)
+        end
+        local a, t = {2, 5}, {v = 4}
+        local a1, a2, a3 = relay(3, t, "v", 1, 9)
+        local b1, b2 = relay(1, a, 2, 3)
+        a[1] = nil
+        a[1] = 7
+        local c1 = relay(2, a, 1, setmetatable({}, {__add = function(x) return x - 1 end}))
+        t.v = nil
+        setmetatable(t, {__index = function() return 12 end})
+        local d1, d2, d3 = relay(0, t, "v", -1, 42)
+        return a1, a2, a3, b1, b2, c1, d1, d2, d3
+    "#;
+    for packed in [false, true] {
+        let mut lua = source_lua();
+        if packed {
+            lua.set_memory_limit(usize::MAX);
+        }
+        let chunk = lua.load(source, "frame guards").unwrap();
+        let start = lua.instructions();
+        let values = lua.call(chunk, &[]).unwrap();
+        assert_eq!(values, [11., 5., 9., 15., 6., 15., 25., 13., 42.].map(Value::Number));
+        // The d99ee9f interpreter fetches 142 words on this path.
+        assert_eq!(lua.instructions() - start, 142);
+    }
+}
+
+#[test]
+fn dispatch_reads_a_growing_sequence_and_its_promoted_table() {
+    let values = run(r#"
+        local function grow(a, k)
+            local first = a[k]
+            for n = 2, 130 do a[n] = n end
+            local again = a[k]
+            a[k] = 7
+            local changed = a[k]
+            a.label = "promoted"
+            return first, again, changed, a[k+1], a.label == "promoted"
+        end
+        return grow({19}, 1)
+    "#);
+    use Value::{Bool, Number as N};
+    assert_eq!(values, [N(19.), N(19.), N(7.), N(2.), Bool(true)]);
+}
+
+#[test]
+fn threaded_reads_observe_own_writes_and_metatable_changes() {
+    let mut lua = source_lua();
+    lua.set_dialect(kahlua::Dialect {
+        metatable_reads: true,
+        ..lua.dialect()
+    });
+    let source = r#"
+        local function read(t) return t.x end
+        local t = {}
+        local missing = read(t)
+        local index = {x = 2}
+        local sink = {}
+        setmetatable(t, {x = 3, __index = index})
+        local inherited = read(t)
+        t.x = 4
+        local assigned = read(t)
+        rawset(t, "x", 5)
+        local raw = read(t)
+        t.x = nil
+        local removed = read(t)
+        setmetatable(t, {__index = index, __newindex = sink})
+        local indexed = read(t)
+        local sink_missing = read(sink)
+        t.x = 6
+        local redirected = read(sink)
+        collectgarbage("collect")
+        local collected = read(t)
+        return missing, inherited, assigned, raw, removed, indexed,
+            sink_missing, redirected, collected
+    "#;
+    let chunk = lua.load(source, "field writes").unwrap();
+    let values = lua.call(chunk, &[]).unwrap();
+    use Value::{Nil, Number as N};
+    assert_eq!(values, [Nil, N(3.), N(4.), N(5.), N(3.), N(2.), Nil, N(6.), N(2.)]);
+}

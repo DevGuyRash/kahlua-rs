@@ -4,6 +4,96 @@ use std::mem::size_of;
 
 use crate::{TableRef, Value, value::FieldKey};
 
+/// Own non-nil fields stay valid until their key is written or the collector
+/// can recycle a table or string index.
+pub(crate) const FIELD_CACHE_SIZE: usize = 4096;
+
+#[derive(Clone, Copy)]
+#[repr(C, align(32))]
+pub(crate) struct CachedField {
+    identity: u64,
+    value: Value,
+    epoch: u32,
+    #[cfg(debug_assertions)]
+    generation: u32,
+}
+
+const _: () = assert!(
+    size_of::<CachedField>() == 32
+        && std::mem::offset_of!(CachedField, value) == 8
+        && std::mem::offset_of!(CachedField, epoch) == 24
+);
+
+const EMPTY_FIELD: CachedField = CachedField {
+    identity: u64::MAX,
+    value: Value::Nil,
+    epoch: 0,
+    #[cfg(debug_assertions)]
+    generation: 0,
+};
+
+pub(crate) struct FieldValues {
+    entries: Box<[CachedField; FIELD_CACHE_SIZE]>,
+    pub(crate) epoch: u32,
+}
+
+impl Default for FieldValues {
+    fn default() -> Self {
+        Self {
+            entries: vec![EMPTY_FIELD; FIELD_CACHE_SIZE]
+                .into_boxed_slice()
+                .try_into()
+                .ok()
+                .expect("fixed cache length"),
+            epoch: 1,
+        }
+    }
+}
+
+impl FieldValues {
+    pub(crate) fn entries(&mut self) -> &mut [CachedField; FIELD_CACHE_SIZE] {
+        &mut self.entries
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.entries.fill(EMPTY_FIELD);
+            self.epoch = 1;
+        }
+    }
+}
+
+impl CachedField {
+    pub(crate) fn slot(entries: &mut [Self; FIELD_CACHE_SIZE], table: TableRef, key: FieldKey) -> &mut Self {
+        &mut entries[((table.index.wrapping_mul(31) ^ key.0) as usize) % FIELD_CACHE_SIZE]
+    }
+
+    fn identity(table: TableRef, key: FieldKey) -> u64 {
+        (u64::from(table.index) << 32) | u64::from(key.0)
+    }
+
+    pub(crate) fn read(&self, table: TableRef, key: FieldKey, epoch: u32) -> Option<Value> {
+        if self.identity != Self::identity(table, key) || self.epoch != epoch {
+            return None;
+        }
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(self.generation, table.generation);
+        debug_assert!(!self.value.is_nil());
+        Some(self.value)
+    }
+
+    pub(crate) fn write(&mut self, table: TableRef, key: FieldKey, value: Value, epoch: u32) {
+        *self = Self {
+            identity: Self::identity(table, key),
+            value,
+            epoch,
+            #[cfg(debug_assertions)]
+            generation: table.generation,
+        };
+    }
+}
+
 /// Why a `rawset` was refused. The caller renders it, since Kahlua's wording quotes the key.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum BadSet {
@@ -267,7 +357,7 @@ impl Default for Storage {
 #[derive(Default)]
 pub struct Table {
     storage: Storage,
-    pub(crate) metatable: Option<TableRef>,
+    metatable: Option<TableRef>,
 }
 
 const ENTRY_BYTES: usize = size_of::<Entry>() + size_of::<(Key, usize)>();
@@ -432,7 +522,60 @@ impl Ordered {
     }
 }
 
+pub(crate) struct TableEdit<'a> {
+    table: &'a mut Table,
+    fields: &'a mut [CachedField; FIELD_CACHE_SIZE],
+    reference: TableRef,
+    epoch: u32,
+}
+
+impl std::ops::Deref for TableEdit<'_> {
+    type Target = Table;
+
+    fn deref(&self) -> &Table {
+        self.table
+    }
+}
+
+impl TableEdit<'_> {
+    fn record(&mut self, key: Value, value: Value) {
+        if let Value::Str(s) = key {
+            let epoch = if value.is_nil() { 0 } else { self.epoch };
+            CachedField::slot(self.fields, self.reference, s.into()).write(self.reference, s.into(), value, epoch);
+        }
+    }
+
+    pub(crate) fn replace_at(&mut self, at: usize, key: Value, value: Value) -> bool {
+        if self.table.replace_at(at, key, value) {
+            self.record(key, value);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn rawset_at(&mut self, place: Place, key: Value, value: Value) -> Result<(), BadSet> {
+        self.table.rawset_at(place, key, value)?;
+        self.record(key, value);
+        Ok(())
+    }
+}
+
 impl Table {
+    pub(crate) fn edit<'a>(
+        &'a mut self,
+        fields: &'a mut [CachedField; FIELD_CACHE_SIZE],
+        reference: TableRef,
+        epoch: u32,
+    ) -> TableEdit<'a> {
+        TableEdit {
+            table: self,
+            fields,
+            reference,
+            epoch,
+        }
+    }
+
     /// Every integer in 1..=i32::MAX is represented exactly at an offset above
     /// 2^52. Its low bits give the index without a saturating float-to-int cast.
     /// Other keys can give any hint: the entry must still contain the original key.
@@ -461,6 +604,10 @@ impl Table {
 
     pub fn metatable(&self) -> Option<TableRef> {
         self.metatable
+    }
+
+    pub(crate) fn set_metatable(&mut self, metatable: Option<TableRef>) {
+        self.metatable = metatable;
     }
 
     pub(crate) fn next_slot(&self) -> usize {
@@ -498,6 +645,13 @@ impl Table {
         }
     }
 
+    pub(crate) fn sequence(&self) -> Option<&[Value]> {
+        match &self.storage {
+            Storage::Sequence(values) => Some(values),
+            _ => None,
+        }
+    }
+
     /// The caller keeps the lookup key alive, and entries keep the stored
     /// keys alive. Their arena indices identify them throughout the lookup.
     #[inline(always)]
@@ -508,7 +662,7 @@ impl Table {
         }
     }
 
-    pub(crate) fn replace_at(&mut self, at: usize, key: Value, value: Value) -> bool {
+    fn replace_at(&mut self, at: usize, key: Value, value: Value) -> bool {
         match &mut self.storage {
             Storage::Sequence(values) => {
                 if let (Some(slot), Value::Number(n)) = (values.get_mut(at), key) {
@@ -534,7 +688,7 @@ impl Table {
         Place { key, at }
     }
 
-    pub(crate) fn rawset_at(&mut self, place: Place, key: Value, value: Value) -> Result<(), BadSet> {
+    fn rawset_at(&mut self, place: Place, key: Value, value: Value) -> Result<(), BadSet> {
         match &mut self.storage {
             Storage::Ordered(map) => return map.rawset_at(place, key, value),
             Storage::Array(array) => return array.rawset(key, value),
@@ -669,6 +823,61 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_cache_discards_old_entries_when_the_epoch_wraps() {
+        let mut fields = FieldValues::default();
+        let table = TableRef {
+            index: 0,
+            #[cfg(debug_assertions)]
+            generation: 0,
+        };
+        let key = FieldKey(1);
+        let epoch = fields.epoch;
+        CachedField::slot(fields.entries(), table, key).write(table, key, Value::Number(42.0), epoch);
+        fields.epoch = u32::MAX;
+        fields.clear();
+        assert_eq!(fields.epoch, epoch);
+        assert_eq!(
+            CachedField::slot(fields.entries(), table, key).read(table, key, epoch),
+            None
+        );
+    }
+
+    #[test]
+    fn field_cache_tracks_replacement_raw_writes_and_deletion() {
+        let mut lua = crate::Lua::new_bare();
+        let read = lua.load("local t,k = ...; return t[k]", "read field").unwrap();
+        let table = lua.create_table().unwrap();
+        let key = Value::Str(lua.heap_mut().intern("cached field").unwrap());
+        let args = [Value::Table(table), key];
+
+        lua.heap_mut().rawset(table, key, Value::Number(10.0)).unwrap();
+        assert_eq!(lua.call(read, &args).unwrap(), [Value::Number(10.0)]);
+
+        let heap = lua.heap_mut();
+        let epoch = heap.field_values.epoch;
+        let mut edit = heap
+            .tables
+            .get_mut(table.into())
+            .edit(heap.field_values.entries(), table, epoch);
+        let at = edit.place(key).slot().unwrap();
+        assert!(edit.replace_at(at, key, Value::Number(20.0)));
+        assert_eq!(lua.call(read, &args).unwrap(), [Value::Number(20.0)]);
+
+        lua.heap_mut().rawset(table, key, Value::Number(30.0)).unwrap();
+        assert_eq!(lua.call(read, &args).unwrap(), [Value::Number(30.0)]);
+
+        lua.set_dialect(crate::Dialect {
+            metatable_reads: true,
+            ..lua.dialect()
+        });
+        let meta = lua.create_table().unwrap();
+        lua.heap_mut().rawset(meta, key, Value::Number(40.0)).unwrap();
+        lua.heap_mut().set_metatable(table, Some(meta));
+        lua.heap_mut().rawset(table, key, Value::Nil).unwrap();
+        assert_eq!(lua.call(read, &args).unwrap(), [Value::Number(40.0)]);
+    }
 
     fn n(n: u32) -> Value {
         Value::Number(f64::from(n))

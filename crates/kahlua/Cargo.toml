@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+default = ["native-templates"]
+native-templates = []
+
 [dependencies]
 kahlua-java = { path = "../kahlua-java" }
 kahlua-compiler = { path = "../kahlua-compiler" }

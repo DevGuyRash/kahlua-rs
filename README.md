@@ -1,6 +1,6 @@
 # kahlua-rs
 
-kahlua-rs is an unofficial Rust port of [Kahlua2](https://github.com/krka/kahlua2), the Lua 5.1 virtual machine for Java that Project Zomboid embeds. It runs the same programs with the same results as Kahlua2, and adds what a Rust embedding does better: a tracing garbage collector, deterministic table order and math, memory, instruction and call-depth limits that raise catchable errors, an interrupt flag, worker threads that each own an interpreter, and no `unsafe` code.
+kahlua-rs is an unofficial Rust port of [Kahlua2](https://github.com/krka/kahlua2), the Lua 5.1 virtual machine for Java that Project Zomboid embeds. It runs the same programs with the same results as Kahlua2, and adds what a Rust embedding does better: a tracing garbage collector, deterministic table order and math, memory, instruction and call-depth limits that raise catchable errors, an interrupt flag, and worker threads that each own an interpreter. Unsafe Rust is confined to the interpreter core. On 64-bit x86 Linux the default build maps executable code at runtime for its instruction templates. Embedders can select the portable interpreter with `default-features = false` on their `kahlua` dependency. Keep the `native-templates` feature disabled across the dependency graph.
 
 It is not affiliated with Kahlua2's author, with LuaJ, with Lua.org or with The Indie Stone. See [NOTICE](NOTICE).
 

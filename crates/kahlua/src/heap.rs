@@ -197,6 +197,7 @@ pub(crate) fn pairs_step(tables: &Arena<Table>, cursor: &mut Userdata, table: Ta
 pub struct Heap {
     pub(crate) strings: Arena<LuaStr>,
     pub(crate) tables: Arena<Table>,
+    pub(crate) field_values: crate::table::FieldValues,
     pub(crate) closures: Arena<LuaClosure>,
     pub(crate) natives: Arena<NativeClosure>,
     pub(crate) upvalues: Arena<UpValue>,
@@ -385,10 +386,13 @@ impl Heap {
             (place, held.allocation_size(), cost)
         };
         self.charge(cost)?;
-        let held = self.tables.get_mut(table.into());
+        let epoch = self.field_values.epoch;
+        let mut held = self
+            .tables
+            .get_mut(table.into())
+            .edit(self.field_values.entries(), table, epoch);
         let result = held.rawset_at(place, key, value);
-        let after = held.allocation_size();
-        self.bytes -= before + cost - after;
+        self.bytes -= before + cost - held.allocation_size();
         match result {
             Ok(()) => Ok(()),
             // Kahlua's own tables throw a Java `NullPointerException` for a nil key; this is the
@@ -448,7 +452,7 @@ impl Heap {
     }
 
     pub fn set_metatable(&mut self, table: TableRef, metatable: Option<TableRef>) {
-        self.tables.get_mut(table.into()).metatable = metatable;
+        self.tables.get_mut(table.into()).set_metatable(metatable);
     }
 
     pub fn new_userdata<T: Any + Send>(&mut self, value: T) -> Result<UdRef, Error> {
