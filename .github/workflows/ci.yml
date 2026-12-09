@@ -14,7 +14,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/kahlua-target
       CARGO_BUILD_JOBS: '2'
     steps:
       - name: Check out source
@@ -40,6 +39,7 @@ jobs:
           test "$(cut -d ' ' -f 2 <<<"$version")" = "$pin"
           rustup run "$toolchain" cargo --version
           printf 'RUSTUP_TOOLCHAIN=%s\n' "$toolchain" >> "$GITHUB_ENV"
+          printf 'CARGO_TARGET_DIR=%s\n' "$RUNNER_TEMP/kahlua-target" >> "$GITHUB_ENV"
 
       - name: Provision the Lua 5.1 bytecode oracle
         shell: bash
