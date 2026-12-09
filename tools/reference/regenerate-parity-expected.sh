@@ -19,7 +19,7 @@
 set -u -o pipefail
 export TZ=UTC
 
-root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 expected=$root/tests/parity/expected
 runner=$root/tools/reference/ReferenceRunner.java
 java=${JAVA:-java}
