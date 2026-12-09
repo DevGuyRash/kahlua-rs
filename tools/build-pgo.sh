@@ -7,20 +7,33 @@ if (( $# == 0 )); then
     exit 64
 fi
 
-repo=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 out=${CARGO_TARGET_DIR:-"$repo/target"}/pgo-release
 mkdir -p -- "$out"
-out=$(cd -- "$out" && pwd -P)
+out=$(CDPATH= cd -- "$out" && pwd -P)
 if [[ -d "$out/kahlua" ]]; then
     echo "Expected an output file at $out/kahlua, found a directory." >&2
     exit 1
 fi
 scratch=$(mktemp -d "$out/.build.XXXXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
+cleanup_paths=("$scratch")
+trap 'rm -rf -- "${cleanup_paths[@]}"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-mkdir "$scratch/raw"
+profiles_dir="$scratch/raw"
+if [[ "$profiles_dir" == *%* ]]; then
+    # LLVM interprets percent signs throughout its profile filename, even in parent directories.
+    # Keep the build beside the destination, but use an absolute, literal path for the raw profiles.
+    temp_root=${TMPDIR:-/tmp}
+    if [[ "$temp_root" != /* || "$temp_root" == *%* ]]; then
+        temp_root=/tmp
+    fi
+    profiles_dir=$(mktemp -d "${temp_root%/}/kahlua-pgo-raw.XXXXXXXX")
+    cleanup_paths+=("$profiles_dir")
+else
+    mkdir "$profiles_dir"
+fi
 
 # Cargo gives build scripts the effective target flags after resolving config and environment.
 mkdir "$scratch/probe"
@@ -67,15 +80,15 @@ build() (
         --target "$host" --target-dir "$scratch/cargo"
 )
 
-build "-Cprofile-generate=$scratch/raw"
+build "-Cprofile-generate=$profiles_dir"
 binary="$scratch/cargo/$host/release/kahlua"
-KAHLUA_BIN="$binary" LLVM_PROFILE_FILE="$scratch/raw/%m-%p.profraw" "$@"
-profiles=("$scratch"/raw/*.profraw)
+KAHLUA_BIN="$binary" LLVM_PROFILE_FILE="$profiles_dir/%m-%p.profraw" "$@"
+profiles=("$profiles_dir"/*.profraw)
 if [[ ! -s ${profiles[0]} ]]; then
     echo 'Training produced no profile. Run the CLI named by KAHLUA_BIN and wait for it to exit.' >&2
     exit 1
 fi
-"$profdata" merge "$scratch/raw" -o "$scratch/merged.profdata"
+"$profdata" merge "$profiles_dir" -o "$scratch/merged.profdata"
 build "-Cprofile-use=$scratch/merged.profdata"
 mv -f -- "$binary" "$out/kahlua"
 printf '%s\n' "$out/kahlua"
