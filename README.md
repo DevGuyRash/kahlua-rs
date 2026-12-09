@@ -62,7 +62,13 @@ The port departs from Kahlua2 on purpose in a few places, each documented where 
 
 ## Develop
 
-The workspace has no dependencies outside itself, and builds offline. Rust 1.85 or newer is required. Check a change with:
+The workspace has no external crate dependencies and can build offline with an installed Rust 1.85 or newer toolchain. With rustup, plain `cargo` selects the [pinned development toolchain](rust-toolchain.toml), which may trigger a download before Cargo handles `--offline`. To build offline without the pinned toolchain, choose an installed compatible toolchain from `rustup toolchain list`. For example, if `1.85.1` is listed:
+
+```sh
+cargo +1.85.1 build --workspace --release --locked --offline
+```
+
+For development checks, use the pinned toolchain and its components:
 
 ```sh
 cargo test --workspace
@@ -79,6 +85,8 @@ The usual release build is `cargo build --release`. On a Unix host, `tools/build
 tools/build-pgo.sh sh -c '"$KAHLUA_BIN" run "$1" >/dev/null' sh tests/parity/sort.lua
 target/pgo-release/kahlua -e 'print(6 * 7)'
 ```
+
+To run this helper with a different installed rustup toolchain, set `RUSTUP_TOOLCHAIN` for the command and use `llvm-profdata` that matches that toolchain's compiler.
 
 Choose training inputs that exercise your workload, then compare the result with a regular release on different inputs. The script accepts a command and its arguments, so one training command can run several programs. It prints the resulting path under `$CARGO_TARGET_DIR/pgo-release` (default `target/pgo-release`).
 
