@@ -14,6 +14,7 @@
 #   PROBES       probes to regenerate (default: every tests/parity/*.lua), also takeable as arguments.
 #
 # Either reference may be left out: without UPSTREAM_CP no .kahlua2.txt is written, without GAME_DIR no .pz.txt.
+# Compare upstream output in a disposable checkout before replacing recordings; see docs/architecture.md#tests.
 # Both runs are made in UTC, so a recorded local-time line is Kahlua's answer and not the machine's zone.
 # A probe that ends in a Lua error prints `REFERENCE ERROR ...` and exits 1; that is part of its output.
 set -u -o pipefail
