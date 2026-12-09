@@ -116,14 +116,23 @@ if [ -n "${UPSTREAM_CP:-}" ]; then
 	generate upstream "$UPSTREAM_CP" kahlua2 "$root" "${UPSTREAM_RELEASE:-11}" "$java"
 	settle $?
 fi
+absolute_game_path() {
+	# MSYS and Cygwin also accept fully qualified Windows paths.
+	[[ $1 = /* ]] ||
+		{ [[ $OSTYPE = msys* || $OSTYPE = cygwin* ]] && [[ $1 = [A-Za-z]:[/\\]* || $1 = \\\\* ]]; }
+}
 if [ -n "${GAME_DIR:-}" ]; then
-	game_java=${GAME_JAVA:-$GAME_DIR/jre64/bin/java}
+	# Resolve caller-relative paths before changing to the game's working directory.
+	game_dir=$GAME_DIR
+	absolute_game_path "$game_dir" || game_dir=$PWD/$game_dir
+	game_java=${GAME_JAVA:-$game_dir/jre64/bin/java}
+	absolute_game_path "$game_java" || game_java=$PWD/$game_java
 	if [ ! -x "$game_java" ]; then
 		echo "no game runtime at $game_java: set GAME_JAVA to the java the game ships with" >&2
 		exit 2
 	fi
 	# The game's Kahlua reads its own stdlib from the working directory, so the run is made in the install.
-	generate game "$GAME_DIR/projectzomboid.jar" pz "$GAME_DIR" "${GAME_RELEASE:-25}" "$game_java"
+	generate game "$game_dir/projectzomboid.jar" pz "$game_dir" "${GAME_RELEASE:-25}" "$game_java"
 	settle $?
 fi
 if [ $failed -ne 0 ]; then
