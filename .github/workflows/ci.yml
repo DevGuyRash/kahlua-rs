@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Rust workspace and CLI (Ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CARGO_TARGET_DIR: ${{ runner.temp }}/kahlua-target
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select the repository's pinned Rust toolchain
+        shell: bash
+        run: |
+          pin="$(python3 -c 'import tomllib; print(tomllib.loads(open("rust-toolchain.toml").read())["toolchain"]["channel"])')"
+          # Reuse the runner's stable toolchain when it already matches the pin.
+          if [[ "$(rustup run stable rustc --version | cut -d ' ' -f 2)" == "$pin" ]]; then
+            toolchain=stable
+          else
+            toolchain="$pin"
+            if ! rustup which --toolchain "$pin" rustc >/dev/null 2>&1; then
+              rustup toolchain install "$pin" --profile minimal --no-self-update
+            fi
+          fi
+          version="$(rustup run "$toolchain" rustc --version)"
+          printf '%s\n' "$version"
+          test "$(cut -d ' ' -f 2 <<<"$version")" = "$pin"
+          rustup run "$toolchain" cargo --version
+          printf 'RUSTUP_TOOLCHAIN=%s\n' "$toolchain" >> "$GITHUB_ENV"
+
+      - name: Provision the Lua 5.1 bytecode oracle
+        shell: bash
+        run: |
+          if ! command -v luac5.1 >/dev/null 2>&1; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends lua5.1
+          fi
+          command -v luac5.1
+          luac5.1 -v
+
+      - name: Test the Rust workspace
+        run: cargo test --workspace --locked --offline
+
+      - name: Build and run the CLI
+        shell: bash
+        run: |
+          cargo build --package kahlua-cli --bin kahlua --locked --offline
+          result="$("$CARGO_TARGET_DIR/debug/kahlua" -e 'print(6 * 7)')"
+          printf 'kahlua output: %s\n' "$result"
+          test "$result" = 42
