@@ -51,8 +51,29 @@ jobs:
           command -v luac5.1
           luac5.1 -v
 
-      - name: Test the Rust workspace
-        run: cargo test --workspace --locked --offline
+      - name: Test the standalone Rust workspace
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked --offline -- --show-output |
+            awk '
+              # Count the missing-install marker without printing the newly
+              # captured stdout of successful tests.
+              /^successes:$/ { captured = 1; next }
+              /^(failures:|test result: )/ { captured = 0 }
+              captured {
+                if (/^([[:alnum:]_]+: )?NOT RUN \(no Project Zomboid install found; set KAHLUA_PZ_GAME_DIR\)$/) not_run++
+                next
+              }
+              { print; fflush() }
+              END {
+                count = sprintf("Project Zomboid checks marked NOT RUN because the installation was missing: %d.", not_run)
+                note = "Cargo counts these early returns as passes. This workflow does not provision the game or run live JVM parity."
+                print "\n" count "\n" note
+                if (ENVIRON["GITHUB_STEP_SUMMARY"] != "") {
+                  print "## Rust workspace test scope\n\n" count "\n\n" note >> ENVIRON["GITHUB_STEP_SUMMARY"]
+                }
+              }'
 
       - name: Build and run the CLI
         shell: bash
