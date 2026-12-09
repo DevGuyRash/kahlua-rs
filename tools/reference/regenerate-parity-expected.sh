@@ -113,7 +113,25 @@ settle() {
 	esac
 }
 if [ -n "${UPSTREAM_CP:-}" ]; then
-	generate upstream "$UPSTREAM_CP" kahlua2 "$root" "${UPSTREAM_RELEASE:-11}" "$java"
+	upstream_cp=$UPSTREAM_CP
+	case $OSTYPE in
+		msys*|cygwin*|win32*) ;; # Leave non-POSIX classpath formats unchanged.
+		*)
+			# Java resolves relative entries (including empty ones) against its cwd.
+			# Anchor them to the caller before running the JVM from the source root.
+			upstream_cp=
+			remaining=$UPSTREAM_CP
+			while :; do
+				entry=${remaining%%:*}
+				[[ $entry = /* ]] || entry=$PWD${entry:+/$entry}
+				upstream_cp+=$entry
+				[[ $remaining = *:* ]] || break
+				upstream_cp+=:
+				remaining=${remaining#*:}
+			done
+			;;
+	esac
+	generate upstream "$upstream_cp" kahlua2 "$root" "${UPSTREAM_RELEASE:-11}" "$java"
 	settle $?
 fi
 absolute_game_path() {
