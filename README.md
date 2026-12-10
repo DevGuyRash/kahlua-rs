@@ -35,6 +35,8 @@ kahlua run script.lua --profile pz --game /path/to/ProjectZomboid
 kahlua -e 'print(6 * 7)'
 ```
 
+With `--profile pz`, an explicit `--game` path takes precedence. Otherwise Kahlua checks `KAHLUA_PZ_GAME_DIR`, the default Steam install folders, and libraries registered by Steam under those locations.
+
 `kahlua --help` lists every option. A worker exits 0 when the script returned, 1 when it raised, 2 when a limit stopped it, and 3 when it panicked.
 
 ## Fidelity

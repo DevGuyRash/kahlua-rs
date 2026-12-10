@@ -364,3 +364,150 @@ fn stats_report_the_instructions_a_worker_ran() {
         "{line}"
     );
 }
+
+// Private native Linux Steam layouts; no installed game or client needed.
+#[cfg(target_os = "linux")]
+mod steam_discovery {
+    use super::*;
+    use std::fs;
+
+    fn register(primary: &Path, header: &str, entries: &str) {
+        write(
+            primary,
+            "steamapps/libraryfolders.vdf",
+            &format!("\"{header}\"\n{{\n{entries}\n}}\n"),
+        );
+    }
+
+    fn run(home: &Path, named: Option<&Path>, explicit: Option<&Path>) -> Output {
+        let mut cli = Command::new(KAHLUA);
+        cli.args(["-e", "print(fixture)", "--profile", "pz"])
+            .current_dir(home)
+            .env("HOME", home)
+            .env_remove("KAHLUA_PZ_GAME_DIR");
+        if let Some(dir) = named {
+            cli.env("KAHLUA_PZ_GAME_DIR", dir);
+        }
+        if let Some(dir) = explicit {
+            cli.arg("--game").arg(dir);
+        }
+        cli.output().expect("run the built kahlua binary")
+    }
+
+    fn install(library: &Path, nested: bool, name: &str) -> PathBuf {
+        let mut dir = library.join("steamapps/common/ProjectZomboid");
+        if nested {
+            dir.push("projectzomboid");
+        }
+        // The jar is only a discovery marker. The runtime must actually read this stdlib.
+        write(&dir, "projectzomboid.jar", "");
+        write(&dir, "stdlib.lua", &format!("fixture = '{name}'"));
+        dir
+    }
+
+    fn quoted(path: &Path) -> String {
+        let path = path.to_str().unwrap().replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{path}\"")
+    }
+
+    fn entry(index: u8, path: &Path) -> String {
+        format!(
+            "\t\"{index}\" {{ \"path\" {} \"apps\" {{ \"108600\" \"1\" }} }}",
+            quoted(path)
+        )
+    }
+
+    fn returned(output: Output, name: &str) {
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        assert_eq!(stdout(&output), format!("{name}\n"));
+    }
+
+    fn not_found(output: Output) {
+        assert_eq!(code(&output), 64, "{}", stderr(&output));
+        assert!(stderr(&output).contains("KAHLUA_PZ_GAME_DIR"), "{}", stderr(&output));
+        assert!(output.stdout.is_empty());
+    }
+
+    #[test]
+    fn finds_a_registered_secondary_library_and_skips_incomplete_installs() {
+        let dir = workspace("steam-secondary");
+        let primary = dir.join(".local/share/Steam");
+        let stale = dir.join("stale");
+        let stale_game = install(&stale, false, "not a complete install");
+        fs::remove_file(stale_game.join("projectzomboid.jar")).unwrap();
+        let actual = dir.join("External Steam Library");
+        let desktop = [entry(0, &primary), entry(1, &stale), entry(2, &actual)].join("\n");
+        // Valve's Proton writes this mixed-case header with just a path in each numbered entry.
+        let minimal = format!("\"1\" {{ \"path\" {} }}", quoted(&actual));
+        for (nested, header, entries) in [(false, "libraryfolders", &desktop), (true, "LibraryFolders", &minimal)] {
+            register(&primary, header, entries);
+            let game = install(&actual, nested, "secondary");
+            returned(run(&dir, None, None), "secondary");
+            fs::remove_dir_all(game).unwrap();
+        }
+    }
+
+    #[test]
+    fn explicit_then_named_then_default_installs_take_precedence_over_registration() {
+        let dir = workspace("steam-precedence");
+        let primary = dir.join(".local/share/Steam");
+        let secondary = dir.join("secondary");
+        install(&secondary, true, "secondary");
+        register(&primary, "libraryfolders", &entry(1, &secondary));
+        install(&primary, false, "default");
+        let named = install(&dir.join("named"), false, "environment");
+        let explicit = install(&dir.join("explicit"), false, "flag");
+
+        returned(run(&dir, None, None), "default");
+        returned(run(&dir, Some(&named), None), "environment");
+        returned(run(&dir, Some(&named), Some(&explicit)), "flag");
+    }
+
+    #[test]
+    fn unrelated_paths_and_a_malformed_index_do_not_register_libraries() {
+        let dir = workspace("steam-unrelated");
+        let primary = dir.join(".local/share/Steam");
+        let unrelated = dir.join("a real layout but not registered");
+        install(&unrelated, false, "wrong");
+        let path = quoted(&unrelated);
+        register(
+            &primary,
+            "libraryfolders",
+            &format!(
+                "\"0\" {{ \"path\" {} \"apps\" {{ \"path\" {path} }} }}\n\"metadata\" {{ \"path\" {path} }}",
+                quoted(&primary),
+            ),
+        );
+        not_found(run(&dir, None, None));
+
+        let index = primary.join("steamapps/libraryfolders.vdf");
+        fs::write(index, "\"libraryfolders\" { \"1\" { \"path\" \"unfinished").unwrap();
+        not_found(run(&dir, None, None));
+        install(&primary, false, "still available");
+        returned(run(&dir, None, None), "still available");
+    }
+
+    #[test]
+    fn a_usable_primary_index_takes_precedence_over_the_config_mirror() {
+        let dir = workspace("steam-mirror");
+        let primary = dir.join(".local/share/Steam");
+        let actual = dir.join("library named only by config");
+        install(&actual, true, "from the mirror");
+        write(
+            &primary,
+            "config/libraryfolders.vdf",
+            &format!("\"libraryfolders\" {{ {} }}", entry(1, &actual)),
+        );
+        returned(run(&dir, None, None), "from the mirror"); // no primary index
+        let index = write(&primary, "steamapps/libraryfolders.vdf", "\"libraryfolders\" {");
+        returned(run(&dir, None, None), "from the mirror"); // malformed primary index
+        fs::remove_file(&index).unwrap();
+        fs::create_dir(&index).unwrap();
+        returned(run(&dir, None, None), "from the mirror"); // unreadable as a regular file
+        fs::remove_dir(&index).unwrap();
+        for entries in [String::new(), entry(1, &dir.join("old library"))] {
+            register(&primary, "libraryfolders", &entries);
+            not_found(run(&dir, None, None)); // valid primary: don't resurrect a removed library
+        }
+    }
+}

@@ -29,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+mod discovery;
 pub mod host;
 mod natives;
 pub mod reference;
@@ -38,6 +39,7 @@ use std::path::Path;
 
 use kahlua::{Dialect, Error, Lua, Value};
 
+pub use discovery::find_game_dir;
 pub use require::{Require, game_roots};
 
 /// The install the differences in this crate were reproduced from.
@@ -104,33 +106,6 @@ pub struct Build {
     pub stdlib_hash: u64,
     /// Whether that `stdlib.lua` is byte for byte the one the probes recorded.
     pub as_checked: bool,
-}
-
-/// An install a host can find without being told where it is.
-///
-/// `KAHLUA_PZ_GAME_DIR` first, then the folders Steam installs into on each platform. Only a folder holding
-/// both `stdlib.lua` and `projectzomboid.jar` counts, so a leftover folder is not mistaken for an install.
-pub fn find_game_dir() -> Option<std::path::PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(named) = std::env::var_os("KAHLUA_PZ_GAME_DIR") {
-        candidates.push(std::path::PathBuf::from(named));
-    }
-    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
-        for steam in [
-            home.join(".local/share/Steam"),
-            home.join(".steam/steam"),
-            home.join("Library/Application Support/Steam"),
-        ] {
-            candidates.push(steam.join("steamapps/common/ProjectZomboid/projectzomboid"));
-            candidates.push(steam.join("steamapps/common/ProjectZomboid"));
-        }
-    }
-    for drive in ["C:/Program Files (x86)/Steam", "C:/Program Files/Steam"] {
-        candidates.push(std::path::PathBuf::from(drive).join("steamapps/common/ProjectZomboid"));
-    }
-    candidates
-        .into_iter()
-        .find(|dir| dir.join("stdlib.lua").is_file() && dir.join("projectzomboid.jar").is_file())
 }
 
 /// The game's Kahlua: a state whose environment is the one the install has.
