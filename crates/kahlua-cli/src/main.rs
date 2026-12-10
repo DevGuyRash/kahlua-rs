@@ -131,7 +131,7 @@ fn parse(mut rest: impl Iterator<Item = OsString>) -> Result<Options, String> {
         ("kahlua2", None) => Profile::Kahlua2,
         ("kahlua2", Some(_)) => return Err("--game belongs to --profile pz".into()),
         ("pz", Some(game)) => Profile::Zomboid { game },
-        // An install states where it is in no file, so kahlua-pz looks where one is usually put.
+        // Without an explicit path, kahlua-pz checks known Steam locations and registered libraries.
         ("pz", None) => match kahlua_pz::find_game_dir() {
             Some(game) => Profile::Zomboid { game },
             None => {
