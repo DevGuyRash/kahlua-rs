@@ -37,6 +37,8 @@ kahlua -e 'print(6 * 7)'
 
 With `--profile pz`, an explicit `--game` path takes precedence. Otherwise Kahlua checks `KAHLUA_PZ_GAME_DIR`, the default Steam install folders, and libraries registered by Steam under those locations.
 
+`--instructions` sets a VM instruction budget per worker. `--deadline` requests interruption after a shared wall-clock budget. While scripts run, both limits are cooperative rather than exact cutoffs. The instruction count reported by `--stats` reflects the VM's accounting for the script, not all the work done by the host.
+
 `kahlua --help` lists every option. A worker exits 0 when the script returned, 1 when it raised, 2 when a limit stopped it, and 3 when it panicked.
 
 ## Fidelity
