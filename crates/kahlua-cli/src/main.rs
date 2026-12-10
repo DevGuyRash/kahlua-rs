@@ -38,8 +38,9 @@ options:
   --deadline SECONDS  interrupt every worker still running after SECONDS
   --stats             print each worker's wall time and virtual machine instructions to stderr
 
-exit codes: 0 the script returned, 1 it raised an error, 2 a limit stopped it (instructions,
-            memory, an interrupt or the deadline), 3 a worker panicked, 64 these arguments
+exit codes: 0 the script returned, 1 the script file could not be read or a worker raised an error,
+            2 a limit stopped it (instructions, memory, an interrupt or the deadline),
+            3 a worker panicked, 64 these arguments
 ";
 
 fn main() -> ExitCode {
