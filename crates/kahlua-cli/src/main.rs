@@ -6,6 +6,7 @@
 //! many-worker run see exactly the same environment.
 
 use std::{
+    ffi::OsString,
     io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -41,12 +42,12 @@ exit codes: 0 the script returned, 1 it raised an error, 2 a limit stopped it (i
 ";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some("--help" | "-h") = args.first().map(String::as_str) {
+    let mut args = std::env::args_os().skip(1).peekable();
+    if let Some("--help" | "-h") = args.peek().and_then(|arg| arg.to_str()) {
         print!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    match parse(&args) {
+    match parse(args) {
         Ok(options) => execute(&options),
         Err(message) => {
             eprintln!("kahlua: {message}\n\n{USAGE}");
@@ -79,16 +80,12 @@ struct Options {
     args: Vec<String>,
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut rest = args.iter();
-    let next = |rest: &mut std::slice::Iter<'_, String>, option: &str| {
-        rest.next().cloned().ok_or(format!("{option} needs a value"))
-    };
-    let source = match rest.next().map(String::as_str) {
-        Some("run") => Source::Path(PathBuf::from(next(&mut rest, "run")?)),
-        Some("-e") => Source::Chunk(next(&mut rest, "-e")?),
-        Some(other) => return Err(format!("unknown command: {other}")),
-        None => return Err("no command given".into()),
+fn parse(mut rest: impl Iterator<Item = OsString>) -> Result<Options, String> {
+    let command = rest.next().ok_or("no command given")?;
+    let source = match command.to_str().ok_or("command must be valid UTF-8")? {
+        "run" => Source::Path(PathBuf::from(next(&mut rest, "run")?)),
+        "-e" => Source::Chunk(next_text(&mut rest, "-e")?),
+        other => return Err(format!("unknown command: {other}")),
     };
     let mut options = Options {
         source,
@@ -104,19 +101,23 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut game = None;
     let mut profile = String::from("kahlua2");
     while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "--root" => options.roots.push(PathBuf::from(next(&mut rest, "--root")?)),
-            "--workers" => options.workers = number(&next(&mut rest, "--workers")?, "--workers")?,
-            "--profile" => profile = next(&mut rest, "--profile")?,
-            "--game" => game = Some(PathBuf::from(next(&mut rest, "--game")?)),
+        let option = arg.to_str().ok_or("option name must be valid UTF-8")?;
+        match option {
+            "--root" => options.roots.push(PathBuf::from(next(&mut rest, option)?)),
+            "--workers" => options.workers = number(&next_text(&mut rest, option)?, option)?,
+            "--profile" => profile = next_text(&mut rest, option)?,
+            "--game" => game = Some(PathBuf::from(next(&mut rest, option)?)),
             "--stats" => options.stats = true,
-            "--instructions" => {
-                options.instructions = Some(number(&next(&mut rest, "--instructions")?, "--instructions")?);
-            }
-            "--memory" => options.memory = Some(number(&next(&mut rest, "--memory")?, "--memory")?),
-            "--deadline" => options.deadline = Some(seconds(&next(&mut rest, "--deadline")?)?),
+            "--instructions" => options.instructions = Some(number(&next_text(&mut rest, option)?, option)?),
+            "--memory" => options.memory = Some(number(&next_text(&mut rest, option)?, option)?),
+            "--deadline" => options.deadline = Some(seconds(&next_text(&mut rest, option)?)?),
             "--" => {
-                options.args.extend(rest.cloned());
+                for arg in rest {
+                    options.args.push(
+                        arg.into_string()
+                            .map_err(|_| "script arguments after -- must be valid UTF-8")?,
+                    );
+                }
                 break;
             }
             other => return Err(format!("unknown option: {other}")),
@@ -143,6 +144,16 @@ fn parse(args: &[String]) -> Result<Options, String> {
         (other, _) => return Err(format!("unknown profile: {other}")),
     };
     Ok(options)
+}
+
+fn next(rest: &mut impl Iterator<Item = OsString>, option: &str) -> Result<OsString, String> {
+    rest.next().ok_or_else(|| format!("{option} needs a value"))
+}
+
+fn next_text(rest: &mut impl Iterator<Item = OsString>, option: &str) -> Result<String, String> {
+    next(rest, option)?
+        .into_string()
+        .map_err(|_| format!("the value for {option} must be valid UTF-8"))
 }
 
 fn number<T: std::str::FromStr>(text: &str, option: &str) -> Result<T, String> {
