@@ -170,20 +170,25 @@ fn seconds(text: &str) -> Result<Duration, String> {
 }
 
 fn execute(options: &Options) -> ExitCode {
-    let (source, name) = match &options.source {
-        Source::Path(path) => match std::fs::read_to_string(path) {
-            Ok(source) => {
-                let name = path.file_name().unwrap_or(path.as_os_str());
-                (source, Some(name.to_string_lossy().into_owned()))
+    let (source, name, script_path) = match &options.source {
+        Source::Path(path) => {
+            // Read from the same resolved path used to find sibling modules. If resolution fails,
+            // try the original path and keep its spelling in diagnostics either way.
+            let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            match std::fs::read_to_string(&resolved) {
+                Ok(source) => {
+                    let name = path.file_name().unwrap_or(path.as_os_str());
+                    (source, Some(name.to_string_lossy().into_owned()), Some(resolved))
+                }
+                Err(error) => {
+                    eprintln!("kahlua: {}: {error}", path.display());
+                    return ExitCode::from(1);
+                }
             }
-            Err(error) => {
-                eprintln!("kahlua: {}: {error}", path.display());
-                return ExitCode::from(1);
-            }
-        },
+        }
         // A chunk from the command line has no name, so Kahlua positions its compile errors by its
         // own text, as `loadstring(source)` does.
-        Source::Chunk(chunk) => (chunk.clone(), None),
+        Source::Chunk(chunk) => (chunk.clone(), None, None),
     };
     let script = Script {
         source: &source,
@@ -196,9 +201,8 @@ fn execute(options: &Options) -> ExitCode {
     if let Profile::Zomboid { game } = &options.profile {
         roots.extend(kahlua_pz::game_roots(game));
     }
-    // `require` searches the roots given first and the script's own folder after them, as the
-    // reference runner's `roots.add(script.getParent())` does.
-    if let Source::Path(path) = &options.source {
+    // The script's real parent comes last, like the reference runner's parent of `toRealPath()`.
+    if let Some(path) = script_path {
         let parent = path.parent().unwrap_or(Path::new(""));
         roots.push(if parent.as_os_str().is_empty() {
             PathBuf::from(".")
