@@ -15,7 +15,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use kahlua::{Error, ErrorKind, Lua, Script, WorkerResult, pool, runner};
@@ -208,8 +208,11 @@ fn execute(options: &Options) -> ExitCode {
     }
     let require = runner::Require::new(roots);
 
-    // Every worker's interrupt flag, for the deadline to raise. A worker adds its own as it starts.
-    let interrupts: Mutex<Vec<Arc<AtomicBool>>> = Mutex::new(Vec::new());
+    let deadline = options.deadline.map(|duration| RunDeadline {
+        start: Instant::now(),
+        duration,
+        pending: Mutex::new(Some(Vec::new())),
+    });
     // The environment a worker starts from. A profile is a state of its own rather than something
     // added to one: the game's Kahlua loads the install's own stdlib.lua in place of the embedded one.
     let state = || match &options.profile {
@@ -224,11 +227,8 @@ fn execute(options: &Options) -> ExitCode {
         if let Some(limit) = options.memory {
             lua.set_memory_limit(limit);
         }
-        if options.deadline.is_some() {
-            interrupts
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(lua.interrupt_handle());
+        if let Some(deadline) = &deadline {
+            deadline.register(lua.interrupt_handle())?;
         }
         Ok(())
     };
@@ -238,10 +238,9 @@ fn execute(options: &Options) -> ExitCode {
     let streaming = options.workers == 1;
     let results = std::thread::scope(|scope| {
         // Dropping the sole sender wakes the watchdog before the scope joins it, even on unwind.
-        let _running = options.deadline.map(|deadline| {
+        let _running = deadline.as_ref().map(|deadline| {
             let (running, done) = mpsc::channel();
-            let interrupts = &interrupts;
-            scope.spawn(move || watchdog(deadline, done, interrupts));
+            scope.spawn(move || deadline.watch(done));
             running
         });
         pool::run_streaming(options.workers, state, setup, &script, &options.args, move |_, line| {
@@ -284,15 +283,50 @@ fn execute(options: &Options) -> ExitCode {
     ExitCode::from(exit_code(&results))
 }
 
-/// Raises every worker's interrupt flag once the deadline has passed, and keeps raising it until the
-/// run is over, so a worker that started late is interrupted too.
-fn watchdog(deadline: Duration, done: Receiver<()>, interrupts: &Mutex<Vec<Arc<AtomicBool>>>) {
-    let mut wait = deadline;
-    while done.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
-        for interrupt in interrupts.lock().unwrap_or_else(PoisonError::into_inner).iter() {
-            interrupt.store(true, Ordering::Relaxed);
+/// The clock and interrupt registration for one run. `None` is a latched expiry: a worker cannot
+/// miss the interrupt by registering after the watchdog has signaled the existing workers.
+struct RunDeadline {
+    start: Instant,
+    duration: Duration,
+    pending: Mutex<Option<Vec<Arc<AtomicBool>>>>,
+}
+
+impl RunDeadline {
+    fn remaining(&self) -> Duration {
+        self.duration.saturating_sub(self.start.elapsed())
+    }
+
+    fn register(&self, interrupt: Arc<AtomicBool>) -> Result<(), Error> {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        // The worker can reach setup before the watchdog has had a chance to run.
+        if self.remaining().is_zero() {
+            Self::expire(&mut pending);
         }
-        wait = Duration::from_millis(20);
+        if let Some(pending) = pending.as_mut() {
+            pending.push(interrupt);
+            Ok(())
+        } else {
+            interrupt.store(true, Ordering::Relaxed);
+            // Do not start the script once the budget has expired, even if it never polls.
+            let mut error = Error::runtime("interrupted");
+            error.kind = ErrorKind::Interrupt;
+            Err(error)
+        }
+    }
+
+    fn watch(&self, done: Receiver<()>) {
+        if done.recv_timeout(self.remaining()) == Err(RecvTimeoutError::Timeout) {
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            Self::expire(&mut pending);
+        }
+    }
+
+    fn expire(pending: &mut Option<Vec<Arc<AtomicBool>>>) {
+        if let Some(interrupts) = pending.take() {
+            for interrupt in interrupts {
+                interrupt.store(true, Ordering::Relaxed);
+            }
+        }
     }
 }
 
@@ -327,6 +361,42 @@ fn print_line(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expiry_interrupts_registered_and_late_workers() {
+        let deadline = RunDeadline {
+            start: Instant::now(),
+            duration: Duration::MAX,
+            pending: Mutex::new(Some(Vec::new())),
+        };
+        let early = Arc::new(AtomicBool::new(false));
+        deadline.register(Arc::clone(&early)).expect("worker before expiry");
+        assert!(!early.load(Ordering::Relaxed));
+
+        // Drive the watchdog's expiry transition directly, with no dependence on a timer thread.
+        RunDeadline::expire(&mut deadline.pending.lock().unwrap());
+        assert!(early.load(Ordering::Relaxed));
+
+        let late = Arc::new(AtomicBool::new(false));
+        let error = deadline.register(Arc::clone(&late)).expect_err("worker after expiry");
+        assert_eq!(error.kind, ErrorKind::Interrupt);
+        assert!(late.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn elapsed_budget_interrupts_registration_before_the_watchdog_runs() {
+        let deadline = RunDeadline {
+            start: Instant::now(),
+            duration: Duration::ZERO,
+            pending: Mutex::new(Some(Vec::new())),
+        };
+        let interrupt = Arc::new(AtomicBool::new(false));
+        let error = deadline
+            .register(Arc::clone(&interrupt))
+            .expect_err("budget already elapsed");
+        assert_eq!(error.kind, ErrorKind::Interrupt);
+        assert!(interrupt.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn every_error_kind_has_the_agreed_exit_code() {

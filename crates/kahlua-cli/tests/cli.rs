@@ -161,6 +161,33 @@ fn the_deadline_interrupts_and_exits_two() {
 }
 
 #[test]
+fn a_short_positive_deadline_cannot_miss_a_finite_script() {
+    // The same small, finite workload must complete without a limit, but cannot sneak
+    // through a gap between worker setup and a watchdog's next poll after the cutoff.
+    let script = "local s=0 for i=1,5000 do s=s+i end print('completed',s)";
+    for options in [&[][..], &["--deadline", "60"][..]] {
+        let mut args = vec!["-e", script];
+        args.extend_from_slice(options);
+        let output = bounded_kahlua(&args);
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        assert_eq!(stdout(&output), "completed\t12502500\n");
+    }
+
+    // Test a positive, one-microsecond cutoff rather than depending on how zero is interpreted.
+    // Assert only the terminal result, not a scheduling-dependent wall time or instruction count.
+    let output = bounded_kahlua(&["-e", script, "--deadline", "0.000001"]);
+    assert_eq!(
+        code(&output),
+        2,
+        "stdout: {:?}; stderr: {}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(output.stdout.is_empty(), "{}", stdout(&output));
+    assert!(stderr(&output).contains("interrupted"), "{}", stderr(&output));
+}
+
+#[test]
 fn completed_workers_do_not_wait_for_a_distant_deadline() {
     let output = bounded_kahlua(&["-e", "print('done')", "--workers", "3", "--deadline", "3600"]);
     assert_eq!(code(&output), 0, "{}", stderr(&output));
