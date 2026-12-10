@@ -370,7 +370,9 @@ fn asking_for_help_prints_the_usage_and_exits_zero() {
     for flag in ["--help", "-h"] {
         let output = kahlua(&[flag]);
         assert_eq!(code(&output), 0);
-        assert!(stdout(&output).starts_with("usage: kahlua run"), "{flag}");
+        let help = stdout(&output);
+        assert!(help.starts_with("usage: kahlua run"), "{flag}");
+        assert!(help.contains("1 the script file could not be read"), "{flag}");
         assert_eq!(stderr(&output), "");
     }
 }
