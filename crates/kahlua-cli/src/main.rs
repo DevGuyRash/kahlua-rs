@@ -33,10 +33,11 @@ options:
                       environment a Project Zomboid install has
   --game DIR          the install `--profile pz` reads, and whose media/lua folders `require`
                       searches. Found on its own when it is left out
-  --instructions N    stop a worker after N virtual machine instructions
+  --instructions N    set a per-worker instruction budget, checked at VM checkpoints
   --memory BYTES      stop a worker when its live storage would pass BYTES
   --deadline SECONDS  interrupt every worker still running after SECONDS
-  --stats             print each worker's wall time and virtual machine instructions to stderr
+  --stats             print each worker's wall time and VM instruction count to stderr
+                      the count can stop at the budget before the script stops
 
 exit codes: 0 the script returned, 1 the script file could not be read or a worker raised an error,
             2 a limit stopped it (instructions, memory, an interrupt or the deadline),
