@@ -13,8 +13,9 @@ use std::{
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use kahlua::{Error, ErrorKind, Lua, Script, WorkerResult, pool, runner};
@@ -209,7 +210,6 @@ fn execute(options: &Options) -> ExitCode {
 
     // Every worker's interrupt flag, for the deadline to raise. A worker adds its own as it starts.
     let interrupts: Mutex<Vec<Arc<AtomicBool>>> = Mutex::new(Vec::new());
-    let finished = AtomicBool::new(false);
     // The environment a worker starts from. A profile is a state of its own rather than something
     // added to one: the game's Kahlua loads the install's own stdlib.lua in place of the embedded one.
     let state = || match &options.profile {
@@ -236,18 +236,19 @@ fn execute(options: &Options) -> ExitCode {
     // One worker's lines go out as it prints them. Several workers would interleave theirs line by
     // line, so each worker's output is kept and printed as a block, in worker order, at the end.
     let streaming = options.workers == 1;
-    let (watched, raised) = (&finished, &interrupts);
     let results = std::thread::scope(|scope| {
-        if let Some(deadline) = options.deadline {
-            scope.spawn(move || watchdog(deadline, watched, raised));
-        }
-        let results = pool::run_streaming(options.workers, state, setup, &script, &options.args, move |_, line| {
+        // Dropping the sole sender wakes the watchdog before the scope joins it, even on unwind.
+        let _running = options.deadline.map(|deadline| {
+            let (running, done) = mpsc::channel();
+            let interrupts = &interrupts;
+            scope.spawn(move || watchdog(deadline, done, interrupts));
+            running
+        });
+        pool::run_streaming(options.workers, state, setup, &script, &options.args, move |_, line| {
             if streaming {
                 print_line(line);
             }
-        });
-        finished.store(true, Ordering::Relaxed);
-        results
+        })
     });
 
     if !streaming {
@@ -285,17 +286,13 @@ fn execute(options: &Options) -> ExitCode {
 
 /// Raises every worker's interrupt flag once the deadline has passed, and keeps raising it until the
 /// run is over, so a worker that started late is interrupted too.
-fn watchdog(deadline: Duration, finished: &AtomicBool, interrupts: &Mutex<Vec<Arc<AtomicBool>>>) {
-    const SLICE: Duration = Duration::from_millis(20);
-    let started = Instant::now();
-    while !finished.load(Ordering::Relaxed) {
-        let left = deadline.saturating_sub(started.elapsed());
-        if left.is_zero() {
-            for interrupt in interrupts.lock().unwrap_or_else(PoisonError::into_inner).iter() {
-                interrupt.store(true, Ordering::Relaxed);
-            }
+fn watchdog(deadline: Duration, done: Receiver<()>, interrupts: &Mutex<Vec<Arc<AtomicBool>>>) {
+    let mut wait = deadline;
+    while done.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+        for interrupt in interrupts.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            interrupt.store(true, Ordering::Relaxed);
         }
-        std::thread::sleep(if left.is_zero() { SLICE } else { left.min(SLICE) });
+        wait = Duration::from_millis(20);
     }
 }
 

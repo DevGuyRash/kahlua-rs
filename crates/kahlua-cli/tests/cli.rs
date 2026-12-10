@@ -6,7 +6,8 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
+    time::{Duration, Instant},
 };
 
 const KAHLUA: &str = env!("CARGO_BIN_EXE_kahlua");
@@ -30,6 +31,28 @@ fn write(dir: &Path, name: &str, source: &str) -> PathBuf {
 
 fn kahlua(args: &[&str]) -> Output {
     Command::new(KAHLUA).args(args).output().expect("run the kahlua binary")
+}
+
+// These watchdog tests can leave the process waiting forever if workers miss an interrupt or
+// the watchdog misses completion. This generous guard is for liveness, not a timing benchmark;
+// output from their tiny scripts fits in both pipes until the process exits.
+fn bounded_kahlua(args: &[&str]) -> Output {
+    let mut child = Command::new(KAHLUA)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run the kahlua binary");
+    let started = Instant::now();
+    while child.try_wait().expect("poll the kahlua binary").is_none() {
+        if started.elapsed() >= Duration::from_secs(15) {
+            let _ = child.kill();
+            let output = child.wait_with_output().expect("reap the stalled kahlua binary");
+            panic!("deadline run did not exit: {args:?}; stderr: {}", stderr(&output));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().expect("collect the kahlua output")
 }
 
 fn code(output: &Output) -> i32 {
@@ -131,10 +154,28 @@ fn the_memory_limit_exits_two() {
 fn the_deadline_interrupts_and_exits_two() {
     let dir = workspace("deadline");
     let script = write(&dir, "forever.lua", "print('waiting') while true do end");
-    let output = kahlua(&["run", script.to_str().unwrap(), "--deadline", "0.2"]);
+    let output = bounded_kahlua(&["run", script.to_str().unwrap(), "--deadline", "0.2"]);
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert_eq!(stdout(&output), "waiting\n");
     assert!(stderr(&output).contains("interrupted"), "{}", stderr(&output));
+}
+
+#[test]
+fn completed_workers_do_not_wait_for_a_distant_deadline() {
+    let output = bounded_kahlua(&["-e", "print('done')", "--workers", "3", "--deadline", "3600"]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(stdout(&output), "done\ndone\ndone\n");
+}
+
+#[test]
+fn an_expired_deadline_interrupts_every_worker() {
+    let output = bounded_kahlua(&["-e", "while true do end", "--workers", "4", "--deadline", "0"]);
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+    let errors = stderr(&output);
+    for worker in 0..4 {
+        assert!(errors.contains(&format!("worker {worker}: interrupted")), "{errors}");
+    }
 }
 
 #[test]
