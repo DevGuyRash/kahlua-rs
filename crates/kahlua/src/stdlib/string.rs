@@ -223,12 +223,16 @@ fn reverse(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let s = string_arg(ctx, 1, "reverse")?;
     let mut text = s;
     text.reverse();
-    // `StringBuffer.reverse` puts every valid surrogate pair back in order afterwards.
+    // `StringBuffer.reverse` puts valid surrogate pairs back in order and moves past each pair.
     if text.iter().any(|&unit| (0xd800..0xe000).contains(&unit)) {
-        for i in 0..text.len().saturating_sub(1) {
+        let mut i = 0;
+        while i + 1 < text.len() {
             let (low, high) = (text[i], text[i + 1]);
             if (0xdc00..0xe000).contains(&low) && (0xd800..0xdc00).contains(&high) {
                 text.swap(i, i + 1);
+                i += 2;
+            } else {
+                i += 1;
             }
         }
     }

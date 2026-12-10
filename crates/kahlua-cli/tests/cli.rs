@@ -100,6 +100,47 @@ fn a_chunk_on_the_command_line_runs_and_is_positioned_by_its_own_text() {
 }
 
 #[test]
+fn string_reverse_keeps_existing_utf16_pairs_together_next_to_lone_surrogates() {
+    // Print code units, not the string itself: host UTF-8 output replaces lone surrogates.
+    let script = r#"
+        local function show(label, text)
+            local reversed = text:reverse()
+            local units = {}
+            for i = 1, #reversed do
+                units[i] = tostring(string.byte(reversed, i))
+            end
+            print(label, table.concat(units, ','))
+        end
+        local face = string.char(55357, 56832)
+        local rocket = string.char(55357, 56960)
+        local low = string.char(56323)
+        local sliced_high = string.char(81, 55298, 56323):sub(2, 2)
+        show('empty', '')
+        show('ascii', 'abc')
+        show('two pairs', face .. rocket)
+        show('pair before lone low', face .. low)
+        show('pair after sliced high', sliced_high .. face)
+        show('lone high', sliced_high)
+        show('new pair', low .. sliced_high)
+    "#;
+    let output = kahlua(&["-e", script]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        // The upstream Kahlua2 runner obtains these units with Java's StringBuffer.reverse.
+        concat!(
+            "empty\t\n",
+            "ascii\t99,98,97\n",
+            "two pairs\t55357,56960,55357,56832\n",
+            "pair before lone low\t56323,55357,56832\n",
+            "pair after sliced high\t55357,56832,55298\n",
+            "lone high\t55298\n",
+            "new pair\t55298,56323\n",
+        )
+    );
+}
+
+#[test]
 fn a_raised_error_exits_one_and_reports_the_message() {
     let dir = workspace("raises");
     let script = write(&dir, "bad.lua", "print('before')\nerror('the script said no')\n");
