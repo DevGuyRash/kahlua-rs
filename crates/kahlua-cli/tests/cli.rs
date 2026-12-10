@@ -240,6 +240,47 @@ fn require_searches_the_roots_in_order_and_then_the_scripts_own_folder() {
     );
 }
 
+#[cfg(unix)]
+fn symlinked_require_script(dir: &Path) -> (PathBuf, PathBuf) {
+    let script = write(dir, "actual/main.lua", "print(require('beside'))");
+    write(dir, "actual/beside.lua", "return 'physical sibling'");
+    let link = dir.join("launcher/entry.lua");
+    std::fs::create_dir(link.parent().unwrap()).expect("a folder for the script symlink");
+    std::os::unix::fs::symlink("../actual/main.lua", &link).expect("a relative script symlink");
+    (script, link)
+}
+
+#[cfg(unix)]
+#[test]
+fn require_finds_the_script_sibling_from_a_direct_or_symlinked_entry() {
+    let dir = workspace("require-script-symlink");
+    let (script, link) = symlinked_require_script(&dir);
+    for entry in [script, link] {
+        let output = kahlua(&["run", entry.to_str().unwrap()]);
+        assert_eq!(code(&output), 0, "{}: {}", entry.display(), stderr(&output));
+        assert_eq!(stdout(&output), "physical sibling\n");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn require_keeps_explicit_roots_before_the_script_symlinks_target_folder() {
+    let dir = workspace("require-script-symlink-roots");
+    let (_, link) = symlinked_require_script(&dir);
+    write(&dir, "launcher/beside.lua", "return 'lexical decoy'");
+    write(&dir, "explicit/beside.lua", "return 'explicit root'");
+
+    let link = link.to_str().unwrap();
+    let root = dir.join("explicit");
+    let output = kahlua(&["run", link, "--root", root.to_str().unwrap()]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(stdout(&output), "explicit root\n");
+
+    let output = kahlua(&["run", link]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(stdout(&output), "physical sibling\n");
+}
+
 #[test]
 fn workers_share_only_claim_and_their_output_is_printed_in_worker_order() {
     let dir = workspace("workers");
