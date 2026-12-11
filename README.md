@@ -39,7 +39,7 @@ With `--profile pz`, an explicit `--game` path takes precedence. Otherwise Kahlu
 
 `--instructions` sets a VM instruction budget per worker. `--deadline` requests interruption after a shared wall-clock budget. While scripts run, both limits are cooperative rather than exact cutoffs. The instruction count reported by `--stats` reflects the VM's accounting for the script, not all the work done by the host.
 
-`kahlua --help` lists every option. A worker exits 0 when the script returned, 1 when it raised, 2 when a limit stopped it, and 3 when it panicked.
+`kahlua --help` lists every option. A run reports the highest worker result code: 0 when the script returned, 1 when it raised, 2 when a limit stopped it, and 3 when a worker panicked or could not start. Unreadable script files exit 1; invalid arguments exit 64.
 
 ## Fidelity
 

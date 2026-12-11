@@ -41,7 +41,7 @@ options:
 
 exit codes: 0 the script returned, 1 the script file could not be read or a worker raised an error,
             2 a limit stopped it (instructions, memory, an interrupt or the deadline),
-            3 a worker panicked, 64 these arguments
+            3 a worker panicked or could not start, 64 these arguments
 ";
 
 fn main() -> ExitCode {
