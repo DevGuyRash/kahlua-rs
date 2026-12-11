@@ -1,0 +1,70 @@
+name: Kahlua closed stderr native proof
+
+"on":
+  push:
+    branches:
+      - night-forge/proof-kahlua-closed-stderr
+
+permissions:
+  contents: read
+
+jobs:
+  native-proof:
+    if: github.repository == 'DevGuyRash/kahlua-rs'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      SOURCE_SHA: 55b27338e6608e36c503b953d7499d6574b38918
+      CARGO_BUILD_JOBS: '2'
+      CARGO_NET_OFFLINE: 'true'
+      CARGO_TERM_COLOR: never
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Check out the one-shot proof commit without retaining credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # existing CI's v7.0.1 pin
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify input and build the standalone CLI offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA $SOURCE_SHA"
+          expected_files="$(printf '%s\n' .github/workflows/kahlua-closed-stderr-proof.yml scripts/proofs/kahlua_closed_stderr.py)"
+          test "$(git diff --name-only --no-renames "$SOURCE_SHA" HEAD --)" = "$expected_files"
+          test "$(uname -m)" = x86_64
+          printf 'Native runner: ImageOS=%s ImageVersion=%s; exact base: %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$SOURCE_SHA"
+
+          pin="$(python3 -c 'import tomllib; print(tomllib.loads(open("rust-toolchain.toml").read())["toolchain"]["channel"])')"
+          test "$pin" = 1.100.1
+          if ! command -v rustup >/dev/null; then
+            printf 'INCONCLUSIVE: rustup is not preinstalled; no installation attempted.\n' >&2
+            exit 2
+          fi
+          installed="$(cd "$RUNNER_TEMP" && rustup toolchain list)"
+          toolchain=
+          for candidate in "$pin-x86_64-unknown-linux-gnu" stable-x86_64-unknown-linux-gnu; do
+            if ! awk -v name="$candidate" '$1 == name { found = 1 } END { exit !found }' <<<"$installed"; then
+              continue
+            fi
+            if version="$(rustup run "$candidate" rustc --version)" && [[ "$(cut -d ' ' -f 2 <<<"$version")" = "$pin" ]]; then
+              toolchain="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$toolchain" ]]; then
+            printf 'INCONCLUSIVE: Rust %s is not preinstalled; no installation attempted.\n' "$pin" >&2
+            exit 2
+          fi
+          rustup run "$toolchain" rustc --version --verbose
+          rustup run "$toolchain" cargo --version
+          target="$(mktemp -d "$RUNNER_TEMP/kahlua-proof-target.XXXXXXXX")"
+          rustup run "$toolchain" cargo build --package kahlua-cli --bin kahlua --locked --offline --target-dir "$target"
+          printf 'KAHLUA_PROOF_BINARY=%s\n' "$target/debug/kahlua" >> "$GITHUB_ENV"
+
+      - name: Compare captured and readerless stderr
+        shell: bash
+        run: python3 scripts/proofs/kahlua_closed_stderr.py "$KAHLUA_PROOF_BINARY"
