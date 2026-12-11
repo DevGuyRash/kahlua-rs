@@ -1,8 +1,6 @@
 //! The built `kahlua` binary, run the way a lab runs it.
 //!
-//! Every exit code the embedding API promises is checked here against a real process: 0 a script
-//! that returned, 1 one that raised, 2 each limit, 3 a worker that panicked, and 64 arguments the
-//! binary refuses.
+//! Check successful runs, script errors, limits and rejected arguments against the real process.
 
 use std::{
     path::{Path, PathBuf},
@@ -409,6 +407,7 @@ fn asking_for_help_prints_the_usage_and_exits_zero() {
         let help = stdout(&output);
         assert!(help.starts_with("usage: kahlua run"), "{flag}");
         assert!(help.contains("1 the script file could not be read"), "{flag}");
+        assert!(help.contains("3 a worker panicked or could not start"), "{flag}");
         assert!(help.contains("per-worker instruction budget, checked at VM checkpoints"), "{flag}");
         assert!(help.contains("the count can stop at the budget before the script stops"), "{flag}");
         assert_eq!(stderr(&output), "");
