@@ -33,6 +33,25 @@ fn kahlua(args: &[&str]) -> Output {
     Command::new(KAHLUA).args(args).output().expect("run the kahlua binary")
 }
 
+fn kahlua_with_readerless_stderr(args: &[&str]) -> Output {
+    // Let a harmless invocation own the read end, then wait for it to close before
+    // running the test. This creates a broken pipe without raw descriptors or a race.
+    let mut reader = Command::new(KAHLUA)
+        .arg("--help")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("create the stderr test pipe");
+    let writer = reader.stdin.take().expect("own the pipe's writer");
+    assert!(reader.wait().expect("reap the pipe's reader").success());
+    Command::new(KAHLUA)
+        .args(args)
+        .stderr(Stdio::from(writer))
+        .output()
+        .expect("run the kahlua binary with readerless stderr")
+}
+
 // These watchdog tests can leave the process waiting forever if workers miss an interrupt or
 // the watchdog misses completion. This generous guard is for liveness, not a timing benchmark;
 // output from their tiny scripts fits in both pipes until the process exits.
@@ -476,6 +495,31 @@ fn stats_report_the_instructions_a_worker_ran() {
         line.contains("kahlua: worker 0: ") && line.contains(" s, 27 instructions"),
         "{line}"
     );
+}
+
+#[test]
+fn a_closed_stderr_pipe_preserves_stdout_and_exit_codes() {
+    let missing = workspace("closed-stderr").join("missing.lua");
+    let finite_loop = "print('before-limit') local n = 0 for i = 1, 4096 do n = n + i end print(n)";
+    for (args, expected_code, expected_stdout) in [
+        (&["-e", "print('with stats')", "--stats"][..], 0, "with stats\n"),
+        (
+            &["-e", "print('block start') print('block end')", "--workers", "2"][..],
+            0,
+            "block start\nblock end\nblock start\nblock end\n",
+        ),
+        (&["-e", "print('before-error') error('fixture error')"][..], 1, "before-error\n"),
+        (&["-e", finite_loop, "--instructions", "1000"][..], 2, "before-limit\n"),
+        (&["run", missing.to_str().unwrap()][..], 1, ""),
+        (&["-e"][..], 64, ""),
+    ] {
+        let output = kahlua_with_readerless_stderr(args);
+        assert_eq!(
+            (output.status.code(), stdout(&output).as_str()),
+            (Some(expected_code), expected_stdout),
+            "{args:?} with no stderr reader"
+        );
+    }
 }
 
 // Private native Linux Steam layouts; no installed game or client needed.

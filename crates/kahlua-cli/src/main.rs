@@ -53,7 +53,7 @@ fn main() -> ExitCode {
     match parse(args) {
         Ok(options) => execute(&options),
         Err(message) => {
-            eprintln!("kahlua: {message}\n\n{USAGE}");
+            print_diagnostic(format_args!("kahlua: {message}\n\n{USAGE}"));
             ExitCode::from(64)
         }
     }
@@ -183,7 +183,7 @@ fn execute(options: &Options) -> ExitCode {
                     (source, Some(name.to_string_lossy().into_owned()), Some(resolved))
                 }
                 Err(error) => {
-                    eprintln!("kahlua: {}: {error}", path.display());
+                    print_diagnostic(format_args!("kahlua: {}: {error}", path.display()));
                     return ExitCode::from(1);
                 }
             }
@@ -257,12 +257,12 @@ fn execute(options: &Options) -> ExitCode {
     });
 
     if !streaming {
-        eprintln!(
+        print_diagnostic(format_args!(
             "kahlua: {} workers, so each worker's output is printed as a block, in worker order",
             options.workers
-        );
+        ));
         for (worker, result) in results.iter().enumerate() {
-            eprintln!("kahlua: worker {worker}");
+            print_diagnostic(format_args!("kahlua: worker {worker}"));
             for line in &result.lines {
                 print_line(line);
             }
@@ -270,19 +270,19 @@ fn execute(options: &Options) -> ExitCode {
     }
     if options.stats {
         for (worker, result) in results.iter().enumerate() {
-            eprintln!(
+            print_diagnostic(format_args!(
                 "kahlua: worker {worker}: {:.3} s, {} instructions",
                 result.wall_time.as_secs_f64(),
                 result.instructions
-            );
+            ));
         }
     }
     for (worker, result) in results.iter().enumerate() {
         if let Some(error) = &result.error {
             if streaming {
-                eprintln!("{error}");
+                print_diagnostic(format_args!("{error}"));
             } else {
-                eprintln!("worker {worker}: {error}");
+                print_diagnostic(format_args!("worker {worker}: {error}"));
             }
         }
     }
@@ -362,6 +362,11 @@ fn kind_exit_code(kind: ErrorKind) -> u8 {
 /// `kahlua run script.lua | head -1` neither panics nor fails the script.
 fn print_line(line: &str) {
     let _ = writeln!(std::io::stdout().lock(), "{line}");
+}
+
+/// Writes diagnostics without letting a stderr failure replace the script's result.
+fn print_diagnostic(message: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr().lock(), "{message}");
 }
 
 #[cfg(test)]
