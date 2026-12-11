@@ -46,15 +46,17 @@ impl Require {
 
 /// The names claimed across one run's workers. Every worker holds a clone of the same set.
 #[derive(Clone, Default)]
-pub struct Claims(Arc<Mutex<HashSet<String>>>);
+pub struct Claims(Arc<Mutex<HashSet<Box<[u16]>>>>);
 
 impl Claims {
     /// True for the first caller to ask for `name`, and false for every caller after it.
     pub fn claim(&self, name: &str) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.to_owned())
+        self.claim_units(name.encode_utf16().collect())
+    }
+
+    // Claim names follow Lua string equality, including any unpaired UTF-16 units.
+    fn claim_units(&self, name: Box<[u16]>) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(name)
     }
 
     /// Registers the global `claim(name)` over this set.
@@ -159,7 +161,7 @@ fn clock(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
 
 fn claim(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
     let name = ctx.check_str(1, "claim")?;
-    let name = ctx.heap().string(name).to_utf8_lossy();
+    let name = ctx.heap().string(name).units().collect();
     let Value::Userdata(shared) = ctx.upvalue(0) else {
         unreachable!("Claims::register builds the closure with its set");
     };
@@ -168,7 +170,7 @@ fn claim(ctx: &mut Ctx<'_>) -> Result<Ret, Error> {
         .userdata::<Claims>(shared)
         .expect("Claims::register stores the set")
         .clone();
-    ctx.push(Value::Bool(claims.claim(&name)))?;
+    ctx.push(Value::Bool(claims.claim_units(name)))?;
     Ok(Ret::Values(1))
 }
 
@@ -214,6 +216,9 @@ mod tests {
         assert_eq!(eval(&mut two, "return claim('build')"), [Value::Bool(false)]);
         assert_eq!(eval(&mut two, "return claim('report')"), [Value::Bool(true)]);
         assert_eq!(eval(&mut one, "return claim('report')"), [Value::Bool(false)]);
+        assert!(claims.claim("embedded"));
+        assert_eq!(eval(&mut two, "return claim('embedded')"), [Value::Bool(false)]);
+        assert!(!claims.claim("build"));
         // A state of its own claims its own names.
         let mut alone = Lua::new();
         Claims::default().register(&mut alone).unwrap();
