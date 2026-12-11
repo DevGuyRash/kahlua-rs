@@ -47,7 +47,7 @@ exit codes: 0 the script returned, 1 the script file could not be read or a work
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
     if let Some("--help" | "-h") = args.peek().and_then(|arg| arg.to_str()) {
-        print!("{USAGE}");
+        let _ = std::io::stdout().lock().write_all(USAGE.as_bytes());
         return ExitCode::SUCCESS;
     }
     match parse(args) {
