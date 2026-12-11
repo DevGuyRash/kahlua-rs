@@ -31,7 +31,7 @@ fn kahlua(args: &[&str]) -> Output {
     Command::new(KAHLUA).args(args).output().expect("run the kahlua binary")
 }
 
-fn kahlua_with_readerless_stderr(args: &[&str]) -> Output {
+fn readerless_pipe() -> Stdio {
     // Let a harmless invocation own the read end, then wait for it to close before
     // running the test. This creates a broken pipe without raw descriptors or a race.
     let mut reader = Command::new(KAHLUA)
@@ -40,12 +40,16 @@ fn kahlua_with_readerless_stderr(args: &[&str]) -> Output {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("create the stderr test pipe");
+        .expect("create the output test pipe");
     let writer = reader.stdin.take().expect("own the pipe's writer");
     assert!(reader.wait().expect("reap the pipe's reader").success());
+    Stdio::from(writer)
+}
+
+fn kahlua_with_readerless_stderr(args: &[&str]) -> Output {
     Command::new(KAHLUA)
         .args(args)
-        .stderr(Stdio::from(writer))
+        .stderr(readerless_pipe())
         .output()
         .expect("run the kahlua binary with readerless stderr")
 }
@@ -410,6 +414,19 @@ fn asking_for_help_prints_the_usage_and_exits_zero() {
         assert!(help.contains("3 a worker panicked or could not start"), "{flag}");
         assert!(help.contains("per-worker instruction budget, checked at VM checkpoints"), "{flag}");
         assert!(help.contains("the count can stop at the budget before the script stops"), "{flag}");
+        assert_eq!(stderr(&output), "");
+    }
+}
+
+#[test]
+fn help_preserves_success_when_stdout_is_closed() {
+    for flag in ["--help", "-h"] {
+        let output = Command::new(KAHLUA)
+            .arg(flag)
+            .stdout(readerless_pipe())
+            .output()
+            .expect("run help with readerless stdout");
+        assert_eq!(code(&output), 0, "{flag}: {}", stderr(&output));
         assert_eq!(stderr(&output), "");
     }
 }
