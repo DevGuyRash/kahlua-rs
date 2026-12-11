@@ -342,6 +342,23 @@ fn require_keeps_explicit_roots_before_the_script_symlinks_target_folder() {
 }
 
 #[test]
+fn claim_distinguishes_exact_lua_string_names() {
+    let output = kahlua(&[
+        "-e",
+        "local a, b, c = string.char(55296), string.char(55297), string.char(65533)
+         print(a == b, b == c)
+         print(claim(a), claim(b), claim(c), claim(a), claim(b), claim(c))
+         print(claim('oak'), claim(string.char(111, 97, 107)))
+         print(claim(string.char(55357, 56328)), claim(string.char(55357) .. string.char(56328)))",
+    ]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "false\tfalse\ntrue\ttrue\ttrue\tfalse\tfalse\tfalse\ntrue\tfalse\ntrue\tfalse\n"
+    );
+}
+
+#[test]
 fn workers_share_only_claim_and_their_output_is_printed_in_worker_order() {
     let dir = workspace("workers");
     let script = write(
